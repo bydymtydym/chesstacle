@@ -126,3 +126,14 @@ for cache. The option is kept because it is correct and stable (408 consecutive
 plies with 8 threads, no crashes, no illegal moves), but the default is
 `Threads 1`; `demo.sh` uses 4 only because a demo is a CPU showcase rather than
 a strength measurement.
+
+## Evaluation terms added after the first release
+
+| Term | Match | Score | Elo | Verdict |
+|---|---|---|---|---|
+| knight outpost (pawn-defended, no enemy pawn can attack it) | 200 games | 0.547 | +33 | kept |
+| early-queen penalty (queen off the back rank while ≥3 minors are home) | 200 games | 0.500 | ±0 | removed (neutral complexity) |
+
+The outpost term was added in the middlegame/endgame split (+25/+10 cp) and is
+implemented with bitboard pawn-attack masks, so each knight costs two bitboard
+operations rather than a ray scan.

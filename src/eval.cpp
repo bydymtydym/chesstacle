@@ -160,6 +160,24 @@ int evaluate(const Position& pos) {
             eg[c] += g_evalParams.bishopPairEg;
         }
 
+        // Knight outposts: a knight defended by a pawn on a square no enemy
+        // pawn can challenge is worth real space.
+        {
+            Bitboard b = pos.pieces[KNIGHT] & own;
+            const Bitboard enemyPawnAttacks =
+                (c == WHITE) ? (shift_sw(pawns[them]) | shift_se(pawns[them]))
+                             : (shift_nw(pawns[them]) | shift_ne(pawns[them]));
+            while (b) {
+                const int sq = pop_lsb(b);
+                const bool defended = (PawnAttacks[them][sq] & pawns[c]) != 0;
+                const bool safe = (square_bb(sq) & enemyPawnAttacks) == 0;
+                if (defended && safe) {
+                    mg[c] += 25;
+                    eg[c] += 10;
+                }
+            }
+        }
+
         // Pawn structure.
         {
             Bitboard b = pawns[c];

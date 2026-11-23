@@ -1,0 +1,571 @@
+#include "search.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <chrono>
+#include <cstring>
+#include <sstream>
+
+#include "eval.hpp"
+#include "movegen.hpp"
+#include "output.hpp"
+#include "see.hpp"
+
+namespace {
+
+int64_t now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+const int PieceValue[6] = {100, 320, 330, 500, 900, 20000};
+
+inline int to_tt(int score, int ply) {
+    if (score >= MATE_IN_MAX) return score + ply;
+    if (score <= -MATE_IN_MAX) return score - ply;
+    return score;
+}
+inline int from_tt(int score, int ply) {
+    if (score >= MATE_IN_MAX) return score - ply;
+    if (score <= -MATE_IN_MAX) return score + ply;
+    return score;
+}
+
+}  // namespace
+
+void TranspositionTable::resize(size_t megabytes) {
+    if (megabytes < 1) megabytes = 1;
+    size_t entries = megabytes * 1024 * 1024 / sizeof(TTEntry);
+    size_t buckets = entries / 4;
+    if (buckets < 1) buckets = 1;
+    size_t pow2 = 1;
+    while (pow2 * 2 <= buckets) pow2 *= 2;
+    bucketMask = pow2 - 1;
+    table.assign(pow2 * 4, TTEntry{0, 0, 0, 0, TT_NONE});
+}
+
+void TranspositionTable::clear() {
+    std::fill(table.begin(), table.end(), TTEntry{0, 0, 0, 0, TT_NONE});
+}
+
+bool TranspositionTable::probe(uint64_t key, TTEntry& out) const {
+    if (table.empty()) return false;
+    const TTEntry* bucket = table.data() + (key & bucketMask) * 4;
+    for (int i = 0; i < 4; ++i) {
+        if (bucket[i].key == key && bucket[i].flag != TT_NONE) {
+            out = bucket[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+void TranspositionTable::store(uint64_t key, Move move, int score, int depth, int flag) {
+    if (table.empty()) return;
+    TTEntry* bucket = table.data() + (key & bucketMask) * 4;
+    TTEntry* replace = nullptr;
+    for (int i = 0; i < 4; ++i) {
+        if (bucket[i].key == key) {
+            replace = &bucket[i];
+            break;
+        }
+        if (bucket[i].flag == TT_NONE) {
+            replace = &bucket[i];
+            break;
+        }
+    }
+    if (!replace) {
+        replace = &bucket[0];
+        for (int i = 1; i < 4; ++i)
+            if (bucket[i].depth < replace->depth) replace = &bucket[i];
+    }
+    if (replace->key == key && replace->depth > depth + 3 && flag != TT_EXACT) return;
+    replace->key = key;
+    replace->move = move;
+    replace->score = int16_t(score);
+    replace->depth = int8_t(std::min(depth, 127));
+    replace->flag = uint8_t(flag);
+}
+
+Search::Search() {
+    resize_tt(256);
+    new_game();
+}
+
+void Search::resize_tt(int megabytes) { tt.resize(size_t(megabytes)); }
+void Search::clear_tt() { tt.clear(); }
+
+void Search::new_game() {
+    tt.clear();
+    std::memset(killers, 0, sizeof(killers));
+    std::memset(history, 0, sizeof(history));
+    std::memset(counterMove, 0, sizeof(counterMove));
+    nodes = 0;
+}
+
+int64_t Search::elapsed_ms() const { return now_ms() - startTime; }
+
+void Search::check_limits() {
+    if (limits.nodes > 0 && nodes >= limits.nodes) {
+        stopFlag.store(true, std::memory_order_relaxed);
+        return;
+    }
+    if (limits.infinite) return;
+    if (hardTimeMs > 0 && elapsed_ms() >= hardTimeMs)
+        stopFlag.store(true, std::memory_order_relaxed);
+}
+
+int Search::score_move(Move m, Move ttMove, int ply) const {
+    if (m == ttMove) return 1 << 30;
+    if (pos->is_capture(m)) {
+        int victim = PAWN;
+        if (move_flag(m) != MF_EP) victim = piece_type(pos->board[move_to(m)]);
+        const int attacker = piece_type(pos->board[move_from(m)]);
+        int s = (1 << 24) + PieceValue[victim] * 16 - PieceValue[attacker];
+        if (move_promo(m)) s += PieceValue[move_promo(m)];
+        // Bad captures (losing material on the exchange) go last.
+        if (see(*pos, m) < 0) s -= (1 << 20);
+        return s;
+    }
+    if (move_promo(m)) return (1 << 23) + PieceValue[move_promo(m)];
+    if (m == killers[ply][0]) return (1 << 22);
+    if (m == killers[ply][1]) return (1 << 22) - 1;
+    if (useCounter && prevMove != MOVE_NONE &&
+        m == counterMove[pos->stm][move_from(prevMove)][move_to(prevMove)])
+        return (1 << 21);
+    return history[pos->stm][move_from(m)][move_to(m)];
+}
+
+void Search::update_pv(int ply, Move m) {
+    pv[ply][0] = m;
+    const int n = pvLen[ply + 1];
+    for (int i = 0; i < n; ++i) pv[ply][i + 1] = pv[ply + 1][i];
+    pvLen[ply] = n + 1;
+}
+
+int Search::qsearch(int alpha, int beta, int ply) {
+    pvLen[ply] = 0;
+    if (stopFlag.load(std::memory_order_relaxed)) return 0;
+    if ((++nodes & 1023) == 0) check_limits();
+    if (ply > selDepth) selDepth = ply;
+    if (ply >= MAX_PLY - 1) return evaluate(*pos);
+    if (pos->is_draw(ply)) return 0;
+
+    const bool inCheck = pos->in_check();
+
+    // NOTE: a transposition table inside quiescence measured ~-47 Elo in our
+    // A/B runs (120 games, 80 ms/move), so it stays disabled: the depth-0
+    // entries evict useful deeper ones from the 4-entry buckets.
+    const int qAlphaOrig = alpha;
+    const Move qttMove = MOVE_NONE;
+    const int standPat = inCheck ? -INF : evaluate(*pos);
+    if (!inCheck) {
+        if (standPat >= beta) return standPat;
+        if (standPat > alpha) alpha = standPat;
+    }
+
+    Move moves[MAX_MOVES];
+    const int n = inCheck ? generate_all(*pos, moves) : generate_captures(*pos, moves);
+
+    ScoredMove scored[MAX_MOVES];
+    for (int i = 0; i < n; ++i) {
+        Move m = moves[i];
+        int s = 0;
+        if (m == qttMove) {
+            s = 1 << 28;
+        } else if (pos->is_capture(m)) {
+            int victim = PAWN;
+            if (move_flag(m) != MF_EP) victim = piece_type(pos->board[move_to(m)]);
+            s = PieceValue[victim] * 16 - PieceValue[piece_type(pos->board[move_from(m)])];
+            if (move_promo(m)) s += PieceValue[move_promo(m)];
+        }
+        scored[i] = {m, s};
+    }
+    std::sort(scored, scored + n, [](const ScoredMove& a, const ScoredMove& b) {
+        return a.score > b.score;
+    });
+
+    const int us = pos->stm;
+    int best = standPat;
+    int legal = 0;
+
+    for (int i = 0; i < n; ++i) {
+        const Move m = scored[i].move;
+        if (!inCheck) {
+            int victim = 0;
+            if (pos->is_capture(m)) {
+                victim = (move_flag(m) == MF_EP) ? 100 : PieceValue[piece_type(pos->board[move_to(m)])];
+            }
+            if (!move_promo(m) && standPat + victim + 200 < alpha) continue;
+            // Delta pruning with SEE: skip captures that lose material even
+            // when the victim looks big enough to matter.
+            if (useSeePrune && pos->is_capture(m) && !move_promo(m) &&
+                standPat + victim + 120 < alpha && see(*pos, m) < 0)
+                continue;
+        }
+        pos->make_move(m);
+        if (pos->in_check(us)) {
+            pos->unmake_move(m);
+            continue;
+        }
+        ++legal;
+        const int score = -qsearch(-beta, -alpha, ply + 1);
+        pos->unmake_move(m);
+        if (stopFlag.load(std::memory_order_relaxed)) return 0;
+        if (score > best) {
+            best = score;
+            if (score > alpha) alpha = score;
+        }
+        if (alpha >= beta) break;
+    }
+
+    if (inCheck && legal == 0) return -MATE + ply;
+
+    (void)qAlphaOrig;
+    return best;
+}
+
+int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
+    pvLen[ply] = 0;
+    if (stopFlag.load(std::memory_order_relaxed)) return 0;
+    if ((++nodes & 1023) == 0) check_limits();
+    if (ply > selDepth) selDepth = ply;
+    if (ply >= MAX_PLY - 1) return evaluate(*pos);
+    if (ply > 0 && pos->is_draw(ply)) return 0;
+
+    const int inCheck = pos->in_check();
+    if (depth <= 0) return qsearch(alpha, beta, ply);
+
+    // Mate distance pruning.
+    alpha = std::max(alpha, -MATE + ply);
+    beta = std::min(beta, MATE - ply - 1);
+    if (alpha >= beta) return alpha;
+
+    const int alphaOrig = alpha;
+
+    TTEntry tte;
+    const bool ttHit = tt.probe(pos->key, tte);
+    Move ttMove = ttHit ? Move(tte.move) : MOVE_NONE;
+    if (ttHit && !pvNode && tte.depth >= depth && ply > 0) {
+        const int sc = from_tt(tte.score, ply);
+        if (tte.flag == TT_EXACT || (tte.flag == TT_ALPHA && sc <= alpha) ||
+            (tte.flag == TT_BETA && sc >= beta))
+            return sc;
+    }
+
+    // Internal iterative deepening: with no hash move at a deep node, a
+    // shallow search usually finds a decent first move to order by.
+    if (useIID && ttMove == MOVE_NONE && depth >= 5 && pvNode) {
+        negamax(depth - 2, alpha, beta, ply, true);
+        TTEntry again;
+        if (tt.probe(pos->key, again)) ttMove = Move(again.move);
+    }
+
+    const int staticEval = evaluate(*pos);
+    evalStack[ply] = staticEval;
+    const bool improving = ply >= 2 && staticEval > evalStack[ply - 2];
+
+    // Reverse futility pruning.
+    if (!pvNode && !inCheck && depth <= 3 && staticEval - 100 * depth >= beta)
+        return staticEval;
+
+    // Razoring: if we are far below alpha at shallow depth, drop into qsearch.
+    if (usePruning2 && !pvNode && !inCheck && depth <= 2 && staticEval + 250 * depth < alpha) {
+        const int q = qsearch(alpha, beta, ply);
+        if (q <= alpha) return q;
+    }
+
+    // Null-move pruning.
+    if (useNull && !pvNode && !inCheck && depth >= 3 && staticEval >= beta && beta > -MATE_IN_MAX &&
+        pos->has_non_pawn_material(pos->stm)) {
+        pos->make_null();
+        const int R = 2 + depth / 6;
+        const int sc = -negamax(depth - 1 - R, -beta, -beta + 1, ply + 1, false);
+        pos->unmake_null();
+        if (stopFlag.load(std::memory_order_relaxed)) return 0;
+        if (sc >= beta) return sc > MATE_IN_MAX ? beta : sc;
+    }
+
+    const bool futile = !pvNode && !inCheck && depth == 1 && staticEval + 150 <= alpha;
+    const int lmpLimit = usePruning2 ? (3 + depth * depth) / (improving ? 1 : 2) : 1 << 28;
+
+    Move moves[MAX_MOVES];
+    const int n = generate_all(*pos, moves);
+    ScoredMove scored[MAX_MOVES];
+    for (int i = 0; i < n; ++i) scored[i] = {moves[i], score_move(moves[i], ttMove, ply)};
+    std::sort(scored, scored + n, [](const ScoredMove& a, const ScoredMove& b) {
+        return a.score > b.score;
+    });
+
+    const int us = pos->stm;
+    int bestScore = -INF;
+    Move bestMove = MOVE_NONE;
+    int moveCount = 0;
+    const Move parentMove = prevMove;
+    const int parentTo = parentMove != MOVE_NONE ? move_to(parentMove) : 0;
+
+    for (int i = 0; i < n; ++i) {
+        const Move m = scored[i].move;
+        const bool isCap = pos->is_capture(m);
+        const bool isPromo = pos->is_promotion(m);
+        if (futile && !isCap && !isPromo) continue;
+
+        // Late move pruning: at shallow depths, later quiet moves are unlikely
+        // to beat what we already have.
+        if (!isCap && !isPromo && !inCheck && bestScore > -MATE_IN_MAX &&
+            depth <= 3 && moveCount >= lmpLimit)
+            continue;
+        // History pruning: very bad quiet moves at low depth.
+        if (!isCap && !isPromo && !inCheck && depth <= 2 && scored[i].score < -8000)
+            continue;
+
+        pos->make_move(m);
+        if (pos->in_check(us)) {
+            pos->unmake_move(m);
+            continue;
+        }
+        ++moveCount;
+
+        const bool givesCheck = pos->in_check();
+        int newDepth = depth - 1;
+        if (givesCheck && newDepth >= 1 && ply < 40) ++newDepth;
+
+        prevMove = m;
+        int score;
+        if (moveCount == 1) {
+            score = -negamax(newDepth, -beta, -alpha, ply + 1, pvNode);
+        } else {
+            int r = 0;
+            if (useLmr && !pvNode && !isCap && !isPromo && !givesCheck && depth >= 3 && moveCount >= 4) {
+                r = 1;
+                if (moveCount >= 9) ++r;
+                if (depth >= 6 && moveCount >= 16) ++r;
+                if (scored[i].score <= 0) ++r;
+                r = std::min(r, std::max(0, newDepth - 1));
+            }
+            score = -negamax(newDepth - r, -alpha - 1, -alpha, ply + 1, false);
+            if (score > alpha && r > 0)
+                score = -negamax(newDepth, -alpha - 1, -alpha, ply + 1, false);
+            if (score > alpha && score < beta)
+                score = -negamax(newDepth, -beta, -alpha, ply + 1, true);
+        }
+        prevMove = parentMove;
+        pos->unmake_move(m);
+        if (stopFlag.load(std::memory_order_relaxed)) return 0;
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestMove = m;
+            if (score > alpha) {
+                alpha = score;
+                update_pv(ply, m);
+                if (score >= beta) {
+                    if (!isCap) {
+                        if (killers[ply][0] != m) {
+                            killers[ply][1] = killers[ply][0];
+                            killers[ply][0] = m;
+                        }
+                        int& h = history[us][move_from(m)][move_to(m)];
+                        h += depth * depth;
+                        if (h > 200000) h = 200000;
+                        if (useCounter && parentMove != MOVE_NONE)
+                            counterMove[us][move_from(parentMove)][parentTo] = m;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    if (stopFlag.load(std::memory_order_relaxed)) return 0;
+    if (moveCount == 0) return inCheck ? -MATE + ply : 0;
+
+    const int flag = bestScore <= alphaOrig ? TT_ALPHA : (bestScore >= beta ? TT_BETA : TT_EXACT);
+    tt.store(pos->key, bestMove, to_tt(bestScore, ply), depth, flag);
+    return bestScore;
+}
+
+int Search::search_root(Move* rootMoves, int nRoot, int depth, int alpha, int beta, Move ttMove) {
+    ScoredMove scored[MAX_MOVES];
+    for (int i = 0; i < nRoot; ++i) scored[i] = {rootMoves[i], score_move(rootMoves[i], ttMove, 0)};
+    std::sort(scored, scored + nRoot, [](const ScoredMove& a, const ScoredMove& b) {
+        return a.score > b.score;
+    });
+
+    const int us = pos->stm;
+    int bestScore = -INF;
+    Move bestMove = nRoot > 0 ? scored[0].move : MOVE_NONE;
+    pvLen[0] = 0;
+
+    for (int i = 0; i < nRoot; ++i) {
+        const Move m = scored[i].move;
+        pos->make_move(m);
+        if (pos->in_check(us)) {
+            pos->unmake_move(m);
+            continue;
+        }
+        int score;
+        if (i == 0) {
+            score = -negamax(depth - 1, -beta, -alpha, 1, true);
+        } else {
+            score = -negamax(depth - 1, -alpha - 1, -alpha, 1, false);
+            if (score > alpha && score < beta)
+                score = -negamax(depth - 1, -beta, -alpha, 1, true);
+        }
+        pos->unmake_move(m);
+        if (stopFlag.load(std::memory_order_relaxed)) return bestScore;
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestMove = m;
+            if (score > alpha) {
+                alpha = score;
+                update_pv(0, m);
+            }
+        }
+    }
+    rootBest = bestMove;
+    return bestScore;
+}
+
+void Search::print_info(int depth, int score, int64_t elapsed) {
+    const int64_t ms = std::max<int64_t>(elapsed, 1);
+    const uint64_t nps = nodes * 1000 / uint64_t(ms);
+    std::ostringstream ss;
+    ss << "info depth " << depth << " seldepth " << selDepth << " score ";
+    if (score >= MATE_IN_MAX) {
+        const int mate = (MATE - score + 1) / 2;
+        ss << "mate " << mate;
+    } else if (score <= -MATE_IN_MAX) {
+        const int mate = (MATE + score + 1) / 2;
+        ss << "mate -" << mate;
+    } else {
+        ss << "cp " << score;
+    }
+    ss << " nodes " << nodes << " nps " << nps << " time " << ms << " pv";
+    for (int i = 0; i < pvLen[0] && i < 32; ++i)
+        ss << ' ' << move_to_uci(pv[0][i]);
+    out_line(ss.str());
+}
+
+SearchResult Search::think(Position& position, const SearchLimits& searchLimits, bool info) {
+    pos = &position;
+    limits = searchLimits;
+    printInfo = info;
+    stopFlag.store(false, std::memory_order_relaxed);
+    nodes = 0;
+    selDepth = 0;
+    rootBest = MOVE_NONE;
+    std::memset(killers, 0, sizeof(killers));
+    std::memset(evalStack, 0, sizeof(evalStack));
+    std::memset(counterMove, 0, sizeof(counterMove));
+    prevMove = MOVE_NONE;
+    std::memset(pv, 0, sizeof(pv));
+    std::memset(pvLen, 0, sizeof(pvLen));
+
+    startTime = now_ms();
+    softTimeMs = hardTimeMs = -1;
+
+    if (limits.movetime >= 0) {
+        softTimeMs = std::max<int64_t>(5, limits.movetime - 25);
+        hardTimeMs = softTimeMs;
+    } else {
+        const int64_t tl = (pos->stm == WHITE) ? limits.wtime : limits.btime;
+        const int64_t inc = (pos->stm == WHITE) ? limits.winc : limits.binc;
+        if (tl > 0) {
+            const int mtg = limits.movestogo > 0 ? std::min(limits.movestogo, 30) : 30;
+            int64_t alloc = tl / mtg + inc * 3 / 4;
+            alloc = std::max<int64_t>(alloc, 10);
+            softTimeMs = std::max<int64_t>(10, std::min(alloc, tl / 4) - 30);
+            hardTimeMs = std::max<int64_t>(10, std::min<int64_t>(alloc * 3, tl * 2 / 3) - 20);
+        }
+    }
+
+    useNull = limits.useNullMove;
+    useLmr = limits.useLMR;
+    useAsp = limits.useAspiration;
+    usePruning2 = limits.usePruning2;
+    useIID = limits.useIID;
+    useCounter = limits.useCounter;
+    useSeePrune = limits.useSeePrune;
+
+    Move rootMoves[MAX_MOVES];
+    const int nRoot = generate_legal(*pos, rootMoves);
+    if (nRoot == 0) return SearchResult{MOVE_NONE, 0, 0, 0};
+    Move fallback = rootMoves[0];
+
+    const int maxDepth = limits.depth > 0 ? limits.depth : MAX_PLY - 4;
+    Move best = MOVE_NONE;
+    int bestScore = 0;
+    int completedDepth = 0;
+
+    TTEntry rootTT;
+    Move ttMove = tt.probe(pos->key, rootTT) ? Move(rootTT.move) : MOVE_NONE;
+
+    for (int depth = 1; depth <= maxDepth; ++depth) {
+        if (limits.mode == MODE_MTDF && depth >= 1) {
+            int g = (depth == 1) ? 0 : bestScore;
+            int lower = -INF, upper = INF;
+            int iterations = 0;
+            int score = g;
+            while (lower < upper) {
+                const int beta = (g == lower) ? g + 1 : g;
+                score = search_root(rootMoves, nRoot, depth, beta - 1, beta, ttMove);
+                if (stopFlag.load(std::memory_order_relaxed)) break;
+                if (score < beta) upper = score;
+                else lower = score;
+                g = score;
+                if (++iterations > 60) break;
+            }
+            if (stopFlag.load(std::memory_order_relaxed)) break;
+            best = rootBest;
+            bestScore = score;
+            completedDepth = depth;
+            ttMove = best;
+            if (rootBest != MOVE_NONE) {
+                pv[0][0] = rootBest;
+                pvLen[0] = 1;
+            }
+            if (printInfo) print_info(depth, score, elapsed_ms());
+            if (softTimeMs > 0 && elapsed_ms() >= softTimeMs) break;
+            continue;
+        }
+        int alpha = -INF, beta = INF;
+        if (useAsp && depth >= 4 && std::abs(bestScore) < MATE_IN_MAX) {
+            alpha = bestScore - 30;
+            beta = bestScore + 30;
+        }
+        int score = -INF;
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            score = search_root(rootMoves, nRoot, depth, alpha, beta, ttMove);
+            if (stopFlag.load(std::memory_order_relaxed)) break;
+            if (score <= alpha && alpha > -INF) {
+                alpha = std::max(-INF, alpha - 80);
+                continue;
+            }
+            if (score >= beta && beta < INF) {
+                beta = std::min(INF, beta + 80);
+                continue;
+            }
+            break;
+        }
+        if (stopFlag.load(std::memory_order_relaxed)) break;
+
+        best = rootBest;
+        bestScore = score;
+        completedDepth = depth;
+        ttMove = best;
+        if (printInfo) print_info(depth, score, elapsed_ms());
+
+        if (softTimeMs > 0 && elapsed_ms() >= softTimeMs) break;
+        if (std::abs(bestScore) >= MATE_IN_MAX) {
+            const int mateDist = MATE - std::abs(bestScore);
+            if (mateDist <= depth) break;
+        }
+    }
+
+    if (best == MOVE_NONE) best = fallback;
+    lastScore = bestScore;
+    return SearchResult{best, bestScore, completedDepth, nodes};
+}

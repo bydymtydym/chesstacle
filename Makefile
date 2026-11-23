@@ -1,0 +1,40 @@
+CXX      ?= g++
+CXXFLAGS ?= -O3 -march=native -std=c++20 -Wall -Wextra -Wshadow -DNDEBUG -fno-omit-frame-pointer
+LDFLAGS  ?= -flto
+LDLIBS   ?= -pthread
+
+BUILD := build
+OBJ   := $(BUILD)/obj
+ENGINE_SRC := src/bitboard.cpp src/board.cpp src/movegen.cpp src/types.cpp src/output.cpp src/eval.cpp src/see.cpp src/search.cpp src/book.cpp src/uci.cpp
+ENGINE_OBJ := $(ENGINE_SRC:src/%.cpp=$(OBJ)/%.o)
+
+all: $(BUILD)/chesstacle
+
+$(OBJ)/%.o: src/%.cpp | $(OBJ)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/chesstacle: $(ENGINE_OBJ) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(ENGINE_OBJ) -o $@ $(LDLIBS)
+
+$(BUILD)/perft: tests/perft.cpp $(filter-out $(OBJ)/uci.o $(OBJ)/search.o $(OBJ)/eval.o $(OBJ)/book.o,$(ENGINE_OBJ)) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
+
+$(BUILD)/tuner: tools/tuner.cpp $(filter-out $(OBJ)/uci.o $(OBJ)/search.o $(OBJ)/book.o,$(ENGINE_OBJ)) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
+
+$(BUILD)/see_test: tests/see_test.cpp $(filter-out $(OBJ)/uci.o $(OBJ)/search.o,$(ENGINE_OBJ)) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
+
+$(BUILD)/polyglot_test: tests/polyglot_test.cpp $(filter-out $(OBJ)/uci.o,$(ENGINE_OBJ)) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
+
+$(BUILD)/engine_test: tests/engine_test.cpp $(filter-out $(OBJ)/uci.o,$(ENGINE_OBJ)) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
+
+$(OBJ) $(BUILD):
+	mkdir -p $@
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: all clean

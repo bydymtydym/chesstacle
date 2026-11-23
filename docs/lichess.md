@@ -47,7 +47,29 @@ curl -X POST https://lichess.org/api/bot/account/upgrade \
 
 Партии сохраняются в `games/<id>.pgn`.
 
-## 5. Проверить протокол без интернета
+## 5. Статус
+
+- Аккаунт `tydymbydym` переведён в bot-режим (`POST /api/bot/account/upgrade`
+  вернул `{"ok":true}`, в профиле появился титул `BOT`).
+- Сыграны и выиграны две партии против Lichess AI уровня 6 (5+3):
+  <https://lichess.org/tcVLpd3l>, <https://lichess.org/0qv58PwN>.
+
+### Как вызвать соперника
+
+Дневной лимит bot-vs-bot у популярных ботов (maia1/5/9) — 100 партий, они
+часто отказывают. Надёжный вариант — встроенный AI:
+
+```bash
+curl -X POST https://lichess.org/api/challenge/ai \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"level":6,"clock.limit":300,"clock.increment":3,"color":"white"}'
+```
+
+Ответ содержит `id` игры; запущенный `tools/lichess_bot.py` подхватит её из
+потока событий и сыграет.
+
+## 6. Проверить протокол без интернета
 
 ```bash
 .venv/bin/python tests/lichess_mock_test.py

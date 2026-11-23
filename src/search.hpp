@@ -3,6 +3,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #include "board.hpp"
@@ -63,9 +65,16 @@ private:
 
 class Search {
 public:
-    Search();
+    // `allocateTt = false` is for helper threads: they immediately share the
+    // main search's table, and allocating (and zeroing!) a 256 MB table per
+    // helper cost ~40 ms of start-up latency each.
+    explicit Search(bool allocateTt = true);
     void resize_tt(int megabytes);
     void clear_tt();
+    // Share one transposition table between the main search and its helpers.
+    void share_tt_with(const Search& other) { tt = other.tt; }
+    // Helpers observe the main search's stop flag, so one "stop" stops all.
+    void watch_stop(const Search& main) { externalStop = &main.stopFlag; }
     void new_game();
     void set_defaults(int mode, bool nullMove, bool lmr, bool aspiration,
                       bool pruning2 = false, bool iid = true, bool counter = true) {
@@ -80,7 +89,18 @@ public:
     int last_score() const { return lastScore; }
     SearchResult think(Position& pos, const SearchLimits& limits, bool printInfo = true);
     void stop() { stopFlag.store(true, std::memory_order_relaxed); }
-    bool stopped() const { return stopFlag.load(std::memory_order_relaxed); }
+    void reset_stop() { stopFlag.store(false, std::memory_order_relaxed); }
+
+    // Lazy SMP: run extra searches of the same position on other threads.
+    // They share the table and the main search's stop flag, so the main
+    // thread's stop ends everything.
+    void start_helpers(const Position& root, const SearchLimits& limits, int threads);
+    void stop_helpers();
+    uint64_t helper_nodes() const;
+    bool stopped() const {
+        return stopFlag.load(std::memory_order_relaxed) ||
+               (externalStop && externalStop->load(std::memory_order_relaxed));
+    }
     uint64_t node_count() const { return nodes; }
 
 private:
@@ -90,6 +110,7 @@ private:
     };
 
     int negamax(int depth, int alpha, int beta, int ply, bool pvNode);
+    void helper_loop(Position root, int startDepth, int step);
     int qsearch(int alpha, int beta, int ply);
     int search_root(Move* rootMoves, int nRoot, int depth, int alpha, int beta, Move ttMove);
     void update_pv(int ply, Move m);
@@ -99,7 +120,8 @@ private:
     void print_info(int depth, int score, int64_t elapsed);
 
     Position* pos = nullptr;
-    TranspositionTable tt;
+    std::shared_ptr<TranspositionTable> tt = std::make_shared<TranspositionTable>();
+    const std::atomic<bool>* externalStop = nullptr;
     SearchLimits limits;
     std::atomic<bool> stopFlag{false};
 
@@ -134,4 +156,12 @@ private:
     bool useSeePrune = false;
     bool defSeePrune = false;
     Move prevMove = MOVE_NONE;
+    std::vector<std::thread> helperThreads;
+    std::vector<std::unique_ptr<Search>> helperSearches;
+    // Results published by helpers.  A helper that finishes a deeper root
+    // iteration than the main thread has found something worth using, and the
+    // main thread adopts it instead of waiting for its own slower iteration.
+    std::shared_ptr<std::atomic<int>> sharedBestDepth = std::make_shared<std::atomic<int>>(0);
+    std::shared_ptr<std::atomic<uint32_t>> sharedBestMove = std::make_shared<std::atomic<uint32_t>>(0);
+    std::shared_ptr<std::atomic<int>> sharedBestScore = std::make_shared<std::atomic<int>>(0);
 };

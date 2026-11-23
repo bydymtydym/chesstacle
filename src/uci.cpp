@@ -69,6 +69,7 @@ private:
     std::atomic<bool> searching{false};
     bool bookEnabled = true;
     int mode = MODE_PVS;
+    int threads = 1;
     bool useNull = true, useLMR = true, useAspiration = true, usePruning2 = false;
     bool useIID = true, useCounter = true, useSeePrune = false;
     std::string bookFile = "book/gm2001.bin";
@@ -184,8 +185,13 @@ void UCI::handle_go(std::istringstream& is) {
     }
 
     searching.store(true);
-    worker = std::thread([this, lim]() {
+    const Position root = pos;
+    const int nthreads = threads;
+    worker = std::thread([this, lim, root, nthreads]() {
+        search.reset_stop();
+        search.start_helpers(root, lim, nthreads);
         SearchResult r = search.think(pos, lim, true);
+        search.stop_helpers();
         out_line("bestmove " + move_to_uci(r.best));
         searching.store(false);
     });
@@ -231,6 +237,7 @@ void UCI::loop() {
             out_line("id name Chesstacle 1.0");
             out_line("id author Chesstacle");
             out_line("option name Hash type spin default 256 min 1 max 4096");
+            out_line("option name Threads type spin default 1 min 1 max 32");
             out_line("option name Book type check default true");
             out_line("option name BookFile type string default book/gm2001.bin");
             out_line("option name Variant type combo default pvs var pvs var mtdf var classic var fast");
@@ -270,8 +277,12 @@ void UCI::loop() {
                 value = trim(rest.substr(vPos + 7));
             }
             if (name == "Hash") {
+                stop_search();
                 hashMb = std::clamp(std::atoi(value.c_str()), 1, 4096);
                 search.resize_tt(hashMb);
+            } else if (name == "Threads") {
+                stop_search();
+                threads = std::clamp(std::atoi(value.c_str()), 1, 32);
             } else if (name == "Book") {
                 bookEnabled = (value == "true");
             } else if (name == "BookFile") {

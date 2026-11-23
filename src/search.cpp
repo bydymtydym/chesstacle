@@ -88,16 +88,128 @@ void TranspositionTable::store(uint64_t key, Move move, int score, int depth, in
     replace->flag = uint8_t(flag);
 }
 
-Search::Search() {
-    resize_tt(256);
+Search::Search(bool allocateTt) {
+    if (allocateTt) resize_tt(256);
     new_game();
 }
 
-void Search::resize_tt(int megabytes) { tt.resize(size_t(megabytes)); }
-void Search::clear_tt() { tt.clear(); }
+void Search::resize_tt(int megabytes) { tt->resize(size_t(megabytes)); }
+void Search::clear_tt() { tt->clear(); }
+
+void Search::start_helpers(const Position& root, const SearchLimits& lim, int threads) {
+    stop_helpers();
+    // Stale publications from the previous move must never be adopted: the
+    // move may be legal here by coincidence and plainly bad.
+    sharedBestDepth->store(0, std::memory_order_relaxed);
+    sharedBestMove->store(0, std::memory_order_relaxed);
+    sharedBestScore->store(0, std::memory_order_relaxed);
+    if (threads <= 1) return;
+    helperSearches.reserve(size_t(threads - 1));
+    for (int i = 0; i < threads - 1; ++i) {
+        auto helper = std::make_unique<Search>(false);
+        helper->share_tt_with(*this);
+        helper->watch_stop(*this);
+        helper->sharedBestDepth = sharedBestDepth;
+        helper->sharedBestMove = sharedBestMove;
+        helper->sharedBestScore = sharedBestScore;
+        helper->limits = lim;
+        // Helpers ignore the clock: the main thread owns time management.
+        helper->limits.infinite = true;
+        helper->limits.movetime = -1;
+        helper->limits.wtime = -1;
+        helper->limits.btime = -1;
+        helper->printInfo = false;
+        // Helpers must stay out of phase with the main thread, otherwise they
+        // walk the exact same tree (our search is deterministic) and burn CPU
+        // for nothing.  Different start depths plus a stride > 1 keeps every
+        // thread on a different depth at any moment, so the transposition
+        // table receives entries the others have not computed yet.
+        const int startDepth = 1 + i % 3;
+        const int step = 2 + (i % 2);
+        Position copy = root;
+        helperThreads.emplace_back([h = helper.get(), copy, startDepth, step]() mutable {
+            h->helper_loop(std::move(copy), startDepth, step);
+        });
+        helperSearches.push_back(std::move(helper));
+    }
+}
+
+void Search::helper_loop(Position root, int startDepth, int step) {
+    pos = &root;
+    stopFlag.store(false, std::memory_order_relaxed);
+    nodes = 0;
+    std::memset(killers, 0, sizeof(killers));
+    std::memset(history, 0, sizeof(history));
+    std::memset(counterMove, 0, sizeof(counterMove));
+    std::memset(evalStack, 0, sizeof(evalStack));
+    prevMove = MOVE_NONE;
+    startTime = now_ms();
+
+    Move moves[MAX_MOVES];
+    const int n = generate_legal(*pos, moves);
+    if (n == 0) return;
+
+    for (int depth = startDepth; depth <= MAX_PLY - 4; depth += step) {
+        if (stopped()) break;
+        // Same principal-variation scheme as the main thread's root: a full
+        // window on the first move, null windows afterwards.  A helper that
+        // used a plain full-window search for every root move was far slower
+        // than the main thread and never contributed a deeper entry.
+        int best = -INF;
+        int alpha = -INF;
+        const int beta = INF;
+        Move bestMove = moves[0];
+        for (int i = 0; i < n; ++i) {
+            const Move m = moves[i];
+            pos->make_move(m);
+            if (pos->in_check(root.stm)) {
+                pos->unmake_move(m);
+                continue;
+            }
+            int score;
+            if (i == 0) {
+                score = -negamax(depth - 1, -beta, -alpha, 1, true);
+            } else {
+                score = -negamax(depth - 1, -alpha - 1, -alpha, 1, false);
+                if (score > alpha) score = -negamax(depth - 1, -beta, -alpha, 1, true);
+            }
+            pos->unmake_move(m);
+            if (stopped()) return;
+            if (score > best) {
+                best = score;
+                bestMove = m;
+            }
+            if (score > alpha) alpha = score;
+        }
+        if (stopped()) return;
+        // Publish: only deeper iterations are interesting.
+        int published = sharedBestDepth->load(std::memory_order_relaxed);
+        while (depth > published &&
+               !sharedBestDepth->compare_exchange_weak(published, depth, std::memory_order_relaxed)) {
+        }
+        if (depth >= published) {
+            sharedBestMove->store(bestMove, std::memory_order_relaxed);
+            sharedBestScore->store(best, std::memory_order_relaxed);
+        }
+    }
+}
+
+void Search::stop_helpers() {
+    stopFlag.store(true, std::memory_order_relaxed);
+    for (auto& t : helperThreads)
+        if (t.joinable()) t.join();
+    helperThreads.clear();
+    helperSearches.clear();
+}
+
+uint64_t Search::helper_nodes() const {
+    uint64_t total = 0;
+    for (const auto& h : helperSearches) total += h->node_count();
+    return total;
+}
 
 void Search::new_game() {
-    tt.clear();
+    tt->clear();
     std::memset(killers, 0, sizeof(killers));
     std::memset(history, 0, sizeof(history));
     std::memset(counterMove, 0, sizeof(counterMove));
@@ -107,6 +219,10 @@ void Search::new_game() {
 int64_t Search::elapsed_ms() const { return now_ms() - startTime; }
 
 void Search::check_limits() {
+    if (externalStop && externalStop->load(std::memory_order_relaxed)) {
+        stopFlag.store(true, std::memory_order_relaxed);
+        return;
+    }
     if (limits.nodes > 0 && nodes >= limits.nodes) {
         stopFlag.store(true, std::memory_order_relaxed);
         return;
@@ -146,7 +262,10 @@ void Search::update_pv(int ply, Move m) {
 
 int Search::qsearch(int alpha, int beta, int ply) {
     pvLen[ply] = 0;
-    if (stopFlag.load(std::memory_order_relaxed)) return 0;
+    if (stopped()) {
+        stopFlag.store(true, std::memory_order_relaxed);
+        return 0;
+    }
     if ((++nodes & 1023) == 0) check_limits();
     if (ply > selDepth) selDepth = ply;
     if (ply >= MAX_PLY - 1) return evaluate(*pos);
@@ -228,7 +347,10 @@ int Search::qsearch(int alpha, int beta, int ply) {
 
 int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
     pvLen[ply] = 0;
-    if (stopFlag.load(std::memory_order_relaxed)) return 0;
+    if (stopped()) {
+        stopFlag.store(true, std::memory_order_relaxed);
+        return 0;
+    }
     if ((++nodes & 1023) == 0) check_limits();
     if (ply > selDepth) selDepth = ply;
     if (ply >= MAX_PLY - 1) return evaluate(*pos);
@@ -245,7 +367,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
     const int alphaOrig = alpha;
 
     TTEntry tte;
-    const bool ttHit = tt.probe(pos->key, tte);
+    const bool ttHit = tt->probe(pos->key, tte);
     Move ttMove = ttHit ? Move(tte.move) : MOVE_NONE;
     if (ttHit && !pvNode && tte.depth >= depth && ply > 0) {
         const int sc = from_tt(tte.score, ply);
@@ -259,7 +381,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
     if (useIID && ttMove == MOVE_NONE && depth >= 5 && pvNode) {
         negamax(depth - 2, alpha, beta, ply, true);
         TTEntry again;
-        if (tt.probe(pos->key, again)) ttMove = Move(again.move);
+        if (tt->probe(pos->key, again)) ttMove = Move(again.move);
     }
 
     const int staticEval = evaluate(*pos);
@@ -382,7 +504,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
     if (moveCount == 0) return inCheck ? -MATE + ply : 0;
 
     const int flag = bestScore <= alphaOrig ? TT_ALPHA : (bestScore >= beta ? TT_BETA : TT_EXACT);
-    tt.store(pos->key, bestMove, to_tt(bestScore, ply), depth, flag);
+    tt->store(pos->key, bestMove, to_tt(bestScore, ply), depth, flag);
     return bestScore;
 }
 
@@ -522,7 +644,7 @@ SearchResult Search::think(Position& position, const SearchLimits& searchLimits,
     int completedDepth = 0;
 
     TTEntry rootTT;
-    Move ttMove = tt.probe(pos->key, rootTT) ? Move(rootTT.move) : MOVE_NONE;
+    Move ttMove = tt->probe(pos->key, rootTT) ? Move(rootTT.move) : MOVE_NONE;
 
     for (int depth = 1; depth <= maxDepth; ++depth) {
         if (limits.mode == MODE_MTDF && depth >= 1) {
@@ -549,7 +671,30 @@ SearchResult Search::think(Position& position, const SearchLimits& searchLimits,
                 pvLen[0] = 1;
             }
             if (printInfo) print_info(depth, score, elapsed_ms());
-            if (softTimeMs > 0 && elapsed_ms() >= softTimeMs) break;
+            // Adopt a deeper iteration that a helper finished first.
+        const int helperDepth = sharedBestDepth->load(std::memory_order_relaxed);
+        if (helperDepth > completedDepth) {
+            const uint32_t hm = sharedBestMove->load(std::memory_order_relaxed);
+            if (hm != 0) {
+                const Move cand = Move(hm);
+                bool legal = false;
+                for (int i = 0; i < nRoot; ++i)
+                    if (rootMoves[i] == cand) { legal = true; break; }
+                if (legal) {
+                    best = cand;
+                    bestScore = sharedBestScore->load(std::memory_order_relaxed);
+                    completedDepth = helperDepth;
+                    ttMove = cand;
+                    if (printInfo) {
+                        pv[0][0] = cand;
+                        pvLen[0] = 1;
+                        print_info(completedDepth, bestScore, elapsed_ms());
+                    }
+                }
+            }
+        }
+
+        if (softTimeMs > 0 && elapsed_ms() >= softTimeMs) break;
             continue;
         }
         int alpha = -INF, beta = INF;
@@ -582,12 +727,39 @@ SearchResult Search::think(Position& position, const SearchLimits& searchLimits,
         ttMove = best;
         if (printInfo) print_info(depth, score, elapsed_ms());
 
+        // Adopt a deeper iteration that a helper finished first.
+        const int helperDepth = sharedBestDepth->load(std::memory_order_relaxed);
+        if (helperDepth > completedDepth) {
+            const uint32_t hm = sharedBestMove->load(std::memory_order_relaxed);
+            if (hm != 0) {
+                const Move cand = Move(hm);
+                bool legal = false;
+                for (int i = 0; i < nRoot; ++i)
+                    if (rootMoves[i] == cand) { legal = true; break; }
+                if (legal) {
+                    best = cand;
+                    bestScore = sharedBestScore->load(std::memory_order_relaxed);
+                    completedDepth = helperDepth;
+                    ttMove = cand;
+                    if (printInfo) {
+                        pv[0][0] = cand;
+                        pvLen[0] = 1;
+                        print_info(completedDepth, bestScore, elapsed_ms());
+                    }
+                }
+            }
+        }
+
         if (softTimeMs > 0 && elapsed_ms() >= softTimeMs) break;
         if (std::abs(bestScore) >= MATE_IN_MAX) {
             const int mateDist = MATE - std::abs(bestScore);
             if (mateDist <= depth) break;
         }
     }
+
+    // Tell the helpers to finish: they watch this flag.  Without it,
+    // stop_helpers() would block until each helper reached MAX_PLY.
+    stopFlag.store(true, std::memory_order_relaxed);
 
     if (best == MOVE_NONE) best = fallback;
     lastScore = bestScore;

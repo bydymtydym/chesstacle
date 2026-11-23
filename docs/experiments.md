@@ -50,3 +50,79 @@ CCRL) was not run, so treat the absolute number as an estimate.
 | move-count-aware time allocation (`mtg = clamp(40 - moveNo/2, 15, 40)`) plus a 5–50 ms floor | `tests/time_control_test.py`: no forfeits, worst move 196 ms in a 3 s + 50 ms game | kept |
 | Lichess bot switched from a fixed fraction of the clock to real `go wtime/btime/winc/binc` | bot code review + mock game | kept |
 | `go` with no limits or a one-sided clock no longer searches forever | bare `go` now answers in ~3 s | kept |
+
+## PST fitting: a failed experiment worth recording
+
+I moved the piece-square tables into a generated include and wrote
+`tools/pst_fit.cpp`: coordinate descent over half-tables (files a-d, mirrored),
+starting from the shipped values, regularised towards them, fitted on 6000
+positions scored by Stockfish at depth 10, with a held-out validation split.
+
+| Setting | train loss | validation loss |
+|---|---|---|
+| shipped tables | 22512.9 | 21621.9 |
+| fitted, reg 0.02 | 20161.7 | 20337.8 (−5.9%) |
+| fitted, reg 0.2 | 20257.4 | 20212.1 (−6.5%) |
+
+The fit improved held-out evaluation error by 6.5%, and the resulting engine
+still passed tactics 23/24 and 30/30. It then lost a 200-game match against the
+shipped tables **+9 =2 −189 (score 0.050, −512 Elo)**.
+
+Why: minimising squared error against Stockfish's centipawns is not the same
+objective as playing well. The fitted tables saturate at the bounds
+(rook −250, pawn −134) and destroy structural priors that matter more than raw
+correlation: the fitted pawn table rewards a8 and h8, punishes central pawns in
+the middlegame, and the endgame pawn table inverts the passed-pawn bonus.
+
+Verdict: shipped tables stay. The tool and the dataset remain in the repository
+because the negative result is the useful part, and because a future fit should
+be validated by *match play*, never by evaluation error alone.
+
+## Lazy SMP: implementation notes and measured behaviour
+
+Implemented in `Search::start_helpers` / `helper_loop`: helper threads share the
+transposition table and the main thread's stop flag, search the same root with
+proper PVS, and publish their best move whenever they complete a root iteration
+deeper than anything published before. The main thread adopts such a result if
+it is legal and deeper than its own.
+
+Two implementation bugs were found and fixed along the way, both of which would
+have hurt real games:
+
+- each helper constructed its own `Search`, which allocated and zeroed a
+  256 MB transposition table before immediately discarding it. With 8 threads
+  this cost 268 ms of start-up latency (535 ms with 16) and ~2 GB of pointless
+  allocation. Helpers now construct without a table.
+- `think()` returned without publishing its stop flag, so `stop_helpers()`
+  waited for helpers that kept deepening to MAX_PLY. This showed up as
+  `TimeoutError` after ~150 moves of a game and is now fixed by setting the flag
+  before returning.
+
+Measured scaling (5 positions, 1 s per position, avg reported depth):
+
+| Threads | avg depth |
+|---|---|
+| 1 | 13.6 |
+| 2 | 13.6–13.8 |
+| 4 | 14.0 |
+| 8 | 13.8–14.2 |
+
+Match results, SMP8 against the same engine restricted to one thread:
+
+| Time per move | Result |
+|---|---|
+| 150 ms, 8 games (stopped early) | 1W 2D 5L |
+| 150 ms, 60 games (earlier build) | 3W 4D 2L (stopped early) |
+
+A third bug, found by a regression test: the publication slots
+(`sharedBestDepth/Move/Score`) were not reset between searches, so a helper's
+result from the previous move could be adopted. A move that is legal in the new
+position by coincidence would then be played for the wrong reason. They are now
+cleared in `start_helpers`; `tests/smp_stale_test.py` guards it.
+
+At short time controls the parallelism does not pay for itself: the search is
+too shallow for helpers to complete a deeper root iteration, and they compete
+for cache. The option is kept because it is correct and stable (408 consecutive
+plies with 8 threads, no crashes, no illegal moves), but the default is
+`Threads 1`; `demo.sh` uses 4 only because a demo is a CPU showcase rather than
+a strength measurement.

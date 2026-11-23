@@ -105,7 +105,16 @@ class App:
 
     # ---------------------------------------------------------------- setup
     def start(self):
-        self.engine = Engine(self.engine_path, options={"Book": "true" if self.args.book else "false"})
+        threads = self.args.threads
+        if threads <= 0:
+            # Measured: our Lazy SMP does not beat a single thread at the time
+            # controls this UI uses, so 1 is the honest default. Pass
+            # --threads N to experiment.
+            threads = 1
+        self.threads = threads
+        self.engine = Engine(self.engine_path,
+                             options={"Book": "true" if self.args.book else "false",
+                                      "Threads": str(threads)})
         try:
             self.engine.start()
         except Exception as exc:  # pragma: no cover
@@ -114,7 +123,8 @@ class App:
 
         if self.demo == "sf":
             self.opponent = Engine(self.args.stockfish, options={"UCI_LimitStrength": "true",
-                                                                 "UCI_Elo": str(self.args.sf_elo)})
+                                                                 "UCI_Elo": str(self.args.sf_elo),
+                                                                 "Threads": "1"})
             self.opponent.start()
             self.opponent.setoption("Threads", "1")
             self.opponent.new_game()
@@ -382,7 +392,7 @@ class App:
         out.append("")
         side = "White" if self.board.turn == chess.WHITE else "Black"
         out.append(f"turn: {c(W if self.board.turn == chess.WHITE else B, side)}")
-        out.append(f"move: {len(self.board.move_stack) // 2 + 1}")
+        out.append(f"move: {len(self.board.move_stack) // 2 + 1}  thr {self.threads}")
         if self.board.is_check():
             out.append(c(R, "CHECK"))
         out.append("")
@@ -524,6 +534,8 @@ def main() -> int:
     ap.add_argument("--delay", type=float, default=0.7)
     ap.add_argument("--no-sixel", action="store_true")
     ap.add_argument("--board-px", type=int, default=0, help="force Sixel board size in pixels")
+    ap.add_argument("--threads", type=int, default=0,
+                    help="search threads (0 = pick automatically, 1 = single)")
     ap.add_argument("--book", action="store_true", default=True)
     ap.add_argument("--stockfish", default="/usr/games/stockfish")
     ap.add_argument("--sf-elo", type=int, default=1800)

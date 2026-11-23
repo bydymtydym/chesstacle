@@ -1,5 +1,6 @@
 CXX      ?= g++
 CXXFLAGS ?= -O3 -march=native -std=c++20 -Wall -Wextra -Wshadow -DNDEBUG -fno-omit-frame-pointer
+DEPFLAGS := -MMD -MP
 LDFLAGS  ?= -flto
 LDLIBS   ?= -pthread
 
@@ -11,7 +12,7 @@ ENGINE_OBJ := $(ENGINE_SRC:src/%.cpp=$(OBJ)/%.o)
 all: $(BUILD)/chesstacle
 
 $(OBJ)/%.o: src/%.cpp | $(OBJ)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) -c $< -o $@
 
 $(BUILD)/chesstacle: $(ENGINE_OBJ) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(ENGINE_OBJ) -o $@ $(LDLIBS)
@@ -34,6 +35,8 @@ $(OBJ) $(BUILD):
 clean:
 	rm -rf $(BUILD)
 
+-include $(wildcard $(OBJ)/*.d)
+
 .PHONY: all clean
 
 # Full verification gate: rules, SEE, tactics, endgames, clocks, Lichess protocol.
@@ -44,5 +47,9 @@ test: $(BUILD)/chesstacle $(BUILD)/perft $(BUILD)/see_test
 	python3 tests/endgame_test.py
 	python3 tests/time_control_test.py
 	python3 tests/lichess_mock_test.py
+	python3 tests/smp_stale_test.py
 
 .PHONY: test
+
+$(BUILD)/pst_fit: tools/pst_fit.cpp $(filter-out $(OBJ)/uci.o $(OBJ)/search.o $(OBJ)/book.o,$(ENGINE_OBJ)) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)

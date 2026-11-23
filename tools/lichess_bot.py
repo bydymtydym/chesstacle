@@ -352,6 +352,8 @@ def main() -> int:
     ap.add_argument("--token", default=os.environ.get("LICHESS_TOKEN", ""))
     ap.add_argument("--engine", default="build/chesstacle")
     ap.add_argument("--option", action="append", default=[], help="UCI KEY=VALUE")
+    ap.add_argument("--threads", type=int, default=0,
+                    help="search threads (0 = pick automatically)")
     ap.add_argument("--accept-rated", action="store_true", default=True)
     ap.add_argument("--no-casual", action="store_true")
     ap.add_argument("--max-games", type=int, default=0)
@@ -367,6 +369,8 @@ def main() -> int:
         if "=" in item:
             k, v = item.split("=", 1)
             opts[k] = v
+    if args.threads > 0:
+        opts["Threads"] = str(args.threads)
     bot = LichessBot(args.token, args.engine, opts,
                      accept_rated=args.accept_rated,
                      accept_casual=not args.no_casual,

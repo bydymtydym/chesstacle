@@ -16,7 +16,7 @@ Polyglot-книги, сама книга, шахматные правила в P
 - Поиск: alpha-beta PVS с транспозиционной таблицей, нулевым ходом, LMR,
   aspiration window, quiescence-search, SEE-сортировкой, killer/history/
   countermove эвристиками, внутренним итеративным углублением (IID),
-  контролем времени.
+  контролем времени. Многопоточный Lazy SMP (`setoption name Threads`).
 - Оценка: материал + PST, мобильность, пешечная структура (сдвоенные,
   изолированные, проходные), открытые линии для ладей, укрытие короля,
   пара слонов, tapered eval (mg/eg).
@@ -34,6 +34,7 @@ Polyglot-книги, сама книга, шахматные правила в P
 ./run.sh --demo eve          # демо: движок играет сам с собой
 ./run.sh --demo sf --sf-elo 2000   # против Stockfish с ограничением силы
 ./run.sh --no-sixel          # только псевдографика, без Sixel
+./run.sh --demo pve --threads 4   # человек против движка на 4 потоках
 ```
 
 `run.sh` сам создаёт `.venv`, ставит зависимости из `requirements.txt` и
@@ -59,12 +60,14 @@ make -j8
 
 ```bash
 ./build/chesstacle bench
+printf 'setoption name Threads value 4\nposition startpos\ngo movetime 2000\nquit\n' | ./build/chesstacle
 printf 'position startpos\ngo depth 10\nquit\n' | ./build/chesstacle
 ```
 
 ## Проверки
 
 ```bash
+make test                                   # весь гейт одной командой
 make build/perft && ./build/perft           # правила игры
 make build/see_test && ./build/see_test     # static exchange evaluation
 .venv/bin/python tools/tactics_test.py build/chesstacle 10   # тактика (или python3 ...)

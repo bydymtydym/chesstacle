@@ -18,7 +18,34 @@ import threading
 import time
 from typing import Optional
 
-import chess
+
+def _ensure_project_python() -> None:
+    """Re-exec under .venv when this interpreter lacks the project dependencies.
+
+    The machine's `python3` does not have python-chess installed; the project
+    keeps its dependencies in .venv. Running `python3 ui/app.py` therefore
+    silently re-launches itself with the virtualenv interpreter.
+    """
+    import os as _os
+    import sys as _sys
+    root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    venv_py = _os.path.join(root, ".venv", "bin", "python")
+    venv_dir = _os.path.join(root, ".venv")
+    in_venv = _os.path.realpath(_sys.prefix) == _os.path.realpath(venv_dir)
+    if _os.path.exists(venv_py) and not in_venv:
+        _os.execv(venv_py, [venv_py, _os.path.abspath(__file__), *_sys.argv[1:]])
+    _sys.exit(
+        "python-chess is not installed for this interpreter.\n"
+        "Run ./run.sh instead, or create the environment:\n"
+        "  python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"
+    )
+
+try:
+    import chess
+except ModuleNotFoundError:
+    _ensure_project_python()
+
+
 import chess.pgn
 import requests
 

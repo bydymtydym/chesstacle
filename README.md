@@ -30,18 +30,36 @@ Polyglot-книги, сама книга, шахматные правила в P
 ## Быстрый старт
 
 ```bash
-make -j8                     # движок -> build/chesstacle
-./build/chesstacle bench     # проверить, что всё живо
+./run.sh                     # интерфейс: доска + панель, человек против движка
+./run.sh --demo eve          # демо: движок играет сам с собой
+./run.sh --demo sf --sf-elo 2000   # против Stockfish с ограничением силы
+./run.sh --no-sixel          # только псевдографика, без Sixel
+```
 
-# интерфейс (в своём терминале)
-.venv/bin/python ui/app.py --demo pve --depth 9
+`run.sh` сам создаёт `.venv`, ставит зависимости из `requirements.txt` и
+собирает движок, если его ещё нет. Эквивалент вручную:
 
-# демо: движок играет сам с собой
-./demo.sh
+```bash
+make -j8
+.venv/bin/python ui/app.py
+```
 
-# матч против Stockfish с ограничением силы
-.venv/bin/python tools/match.py --games 20 --movetime 100 \
-    --opponent-option UCI_LimitStrength=true --opponent-option UCI_Elo=2000
+**Важно про интерпретаторы.** На этой машине `python` — это Python 2.7, он
+не поймёт код; системный `python3` не видит пакеты из `.venv`. Оба входа
+обрабатываются: скрипты с shebang `#!/usr/bin/env python3` при запуске
+автоматически переезжают в `.venv/bin/python`, если `python-chess` не найден.
+То есть `python3 ui/app.py` и `./ui/app.py` тоже работают, а `python ui/app.py`
+(2.7) — нет, используйте `python3`.
+
+Управление: стрелки — курсор, Enter/пробел — выбрать и сходить, `n` — новая
+партия, `u` — отмена хода, `d` — сменить режим, `f` — перевернуть доску,
+`t` — включить/выключить Sixel, `a`/`z` — глубина, `q` — выход.
+
+Движок отдельно (UCI):
+
+```bash
+./build/chesstacle bench
+printf 'position startpos\ngo depth 10\nquit\n' | ./build/chesstacle
 ```
 
 ## Проверки
@@ -49,7 +67,7 @@ make -j8                     # движок -> build/chesstacle
 ```bash
 make build/perft && ./build/perft           # правила игры
 make build/see_test && ./build/see_test     # static exchange evaluation
-.venv/bin/python tools/tactics_test.py build/chesstacle 10   # тактика
+.venv/bin/python tools/tactics_test.py build/chesstacle 10   # тактика (или python3 ...)
 .venv/bin/python tests/endgame_test.py      # маты KQK/KRK/KPK
 .venv/bin/python tests/lichess_mock_test.py  # протокол Lichess (офлайн-мок)
 ```

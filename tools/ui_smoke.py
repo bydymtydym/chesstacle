@@ -2,7 +2,7 @@
 """Drive the TUI over a pty and capture frames (headless smoke test)."""
 import os, pty, select, sys, time
 
-cmd = [".venv/bin/python", "ui/app.py", "--demo", "eve", "--depth", "6", "--delay", "0.1", "--no-sixel"]
+cmd = ["python3", "ui/app.py", "--demo", "eve", "--depth", "6", "--delay", "0.1", "--no-sixel"]
 pid, fd = pty.fork()
 if pid == 0:
     os.environ["TERM"] = "xterm-256color"

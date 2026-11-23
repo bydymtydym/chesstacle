@@ -40,3 +40,13 @@ against it therefore overstate absolute playing strength. The honest claim is:
 "strong club level, roughly 2200-2400 CCRL-equivalent at 1 s/move" — the
 ladder against properly anchored opponents (e.g. older engine versions on
 CCRL) was not run, so treat the absolute number as an estimate.
+
+## Last round of fixes (after the first release)
+
+| Change | Evidence | Verdict |
+|---|---|---|
+| keep the TT across moves of a game (no `ucinewgame` per move) | 24 positions at depth 10: 18.2% fewer nodes, 15.5% less time, identical move in 23/24 | kept |
+| do not discard the partial-iteration best move when time runs out | code path in `search_root`/`think` | kept |
+| move-count-aware time allocation (`mtg = clamp(40 - moveNo/2, 15, 40)`) plus a 5–50 ms floor | `tests/time_control_test.py`: no forfeits, worst move 196 ms in a 3 s + 50 ms game | kept |
+| Lichess bot switched from a fixed fraction of the clock to real `go wtime/btime/winc/binc` | bot code review + mock game | kept |
+| `go` with no limits or a one-sided clock no longer searches forever | bare `go` now answers in ~3 s | kept |

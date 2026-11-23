@@ -161,6 +161,19 @@ void UCI::handle_go(std::istringstream& is) {
         else if (tok == "searchmoves") { /* not supported */ }
     }
 
+    // Robustness for sloppy GUIs: a bare `go`, or a clock given for only one
+    // side, must not turn into an unbounded search.
+    if (!lim.infinite && lim.depth == 0 && lim.nodes == 0 && lim.movetime < 0) {
+        const int64_t mine = (pos.stm == WHITE) ? lim.wtime : lim.btime;
+        const int64_t theirs = (pos.stm == WHITE) ? lim.btime : lim.wtime;
+        if (mine <= 0) {
+            if (theirs > 0)
+                lim.movetime = std::clamp<int64_t>(theirs / 20, 100, 3000);
+            else
+                lim.movetime = 3000;
+        }
+    }
+
     if (bookEnabled && !lim.infinite && lim.depth == 0 && lim.movetime < 0 && lim.nodes == 0) {
         Move bm;
         if (book.find_move(pos, bm)) {

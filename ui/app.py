@@ -184,7 +184,9 @@ class App:
 
     def start_engine_search(self):
         eng = self.which_engine()
-        eng.new_game()
+        # Deliberately no ucinewgame here: the transposition table carries over
+        # between moves of the same game, which is worth real strength.  It is
+        # cleared in new_game()/toggle_demo() instead.
         eng.position(self.moves)
         if self.movetime:
             eng.go(movetime=self.movetime)
@@ -345,6 +347,10 @@ class App:
         self.message = f"mode: {self.demo}"
         self.dirty = True
         self.auto_play_at = time.time() + 0.2
+        if self.engine:
+            self.engine.new_game()
+        if self.opponent:
+            self.opponent.new_game()
 
     # ---------------------------------------------------------------- drawing
     def eval_bar(self, width: int = 18) -> list[str]:

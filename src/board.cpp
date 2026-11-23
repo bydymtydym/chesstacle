@@ -470,7 +470,7 @@ bool Position::validate() const {
         occ |= colors[c];
     }
     for (int sq = 0; sq < 64; ++sq) {
-        const bool occBit = (occ >> sq) & 1;
+        [[maybe_unused]] const bool occBit = ((occ >> sq) & 1) != 0;
         if (board[sq] >= 0) {
             assert(occBit);
             assert(colors[piece_color(board[sq])] & square_bb(sq));

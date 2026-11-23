@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Board rendering: Unicode/ANSI text board and Sixel bitmap output."""
 from __future__ import annotations
 
@@ -8,7 +9,28 @@ import shutil
 import struct
 import sys
 
-import chess
+
+def _ensure_project_python() -> None:
+    """Re-exec under .venv when this interpreter lacks the project dependencies."""
+    import os as _os
+    import sys as _sys
+    root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    venv_py = _os.path.join(root, ".venv", "bin", "python")
+    in_venv = _os.path.realpath(_sys.prefix) == _os.path.realpath(_os.path.join(root, ".venv"))
+    if _os.path.exists(venv_py) and not in_venv:
+        _os.execv(venv_py, [venv_py, _os.path.abspath(__file__), *_sys.argv[1:]])
+    _sys.exit(
+        "python-chess is not installed for this interpreter.\n"
+        "Run ./run.sh instead, or create the environment:\n"
+        "  python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"
+    )
+
+try:
+    import chess
+except ModuleNotFoundError:
+    _ensure_project_python()
+
+
 
 # ---------------------------------------------------------------- palette
 

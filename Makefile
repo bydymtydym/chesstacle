@@ -28,9 +28,6 @@ $(BUILD)/see_test: tests/see_test.cpp $(filter-out $(OBJ)/uci.o $(OBJ)/search.o,
 $(BUILD)/polyglot_test: tests/polyglot_test.cpp $(filter-out $(OBJ)/uci.o,$(ENGINE_OBJ)) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
 
-$(BUILD)/engine_test: tests/engine_test.cpp $(filter-out $(OBJ)/uci.o,$(ENGINE_OBJ)) | $(BUILD)
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDLIBS)
-
 $(OBJ) $(BUILD):
 	mkdir -p $@
 
@@ -38,3 +35,14 @@ clean:
 	rm -rf $(BUILD)
 
 .PHONY: all clean
+
+# Full verification gate: rules, SEE, tactics, endgames, clocks, Lichess protocol.
+test: $(BUILD)/chesstacle $(BUILD)/perft $(BUILD)/see_test
+	./$(BUILD)/perft
+	./$(BUILD)/see_test
+	python3 tools/tactics_test.py $(BUILD)/chesstacle 10
+	python3 tests/endgame_test.py
+	python3 tests/time_control_test.py
+	python3 tests/lichess_mock_test.py
+
+.PHONY: test

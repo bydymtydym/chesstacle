@@ -262,25 +262,42 @@ class LichessBot:
                    my_color, game_id) -> bool:
         if board.turn != my_color:
             return False
-        wtime = state.get("wtime") or 60000
-        btime = state.get("btime") or 60000
+        wtime = state.get("wtime")
+        btime = state.get("btime")
+        if not wtime or not btime:
+            # Correspondence / clockless game: use a fixed per-move budget.
+            return self._request_move(engine, board, game_id, self.movetime_min_ms * 10,
+                                      my_color)
+
         winc = state.get("winc") or 0
         binc = state.get("binc") or 0
-        my_ms = wtime if my_color == chess.WHITE else btime
-        my_inc = winc if my_color == chess.WHITE else binc
-        # Allocate ~1/28 of the remaining clock plus most of the increment.
-        alloc = int(max(self.movetime_min_ms, my_ms / 28 + my_inc * 0.8))
-        alloc = min(self.movetime_max_ms, max(self.movetime_min_ms, alloc))
-        alloc = min(alloc, max(80, my_ms - 150))  # never flag
+        # Leave a margin for HTTP round-trips and process scheduling; the
+        # engine manages its own clock from what is left.
+        margin = 200
+        if my_color == chess.WHITE:
+            wtime = max(50, wtime - margin)
+        else:
+            btime = max(50, btime - margin)
 
-        return self._request_move(engine, board, game_id, alloc, my_color)
+        eng_clock = wtime if my_color == chess.WHITE else btime
+        eng = engine
+        eng.position([m.uci() for m in board.move_stack])
+        eng.go(wtime=wtime, btime=btime, winc=winc, binc=binc)
+        budget = min(self.movetime_max_ms, max(self.movetime_min_ms, eng_clock // 2))
+        bm = eng.wait_bestmove(timeout=budget / 1000 + 15)
+        return self._submit_move(eng, board, game_id, bm, my_color)
 
     def _request_move(self, eng: "Engine", board: chess.Board, game_id: str,
                       movetime: int, my_color) -> bool:
-        eng.new_game()
+        # No ucinewgame per move: keep the transposition table warm for the
+        # whole game (it is cleared once at game start in play_game()).
         eng.position([m.uci() for m in board.move_stack])
         eng.go(movetime=movetime)
         bm = eng.wait_bestmove(timeout=movetime / 1000 + 20)
+        return self._submit_move(eng, board, game_id, bm, my_color, movetime)
+
+    def _submit_move(self, eng: "Engine", board: chess.Board, game_id: str,
+                     bm, my_color, movetime: Optional[int] = None) -> bool:
         if not bm or bm in ("0000", "(none)"):
             self.log("engine gave no move in", game_id)
             return False
@@ -296,8 +313,9 @@ class LichessBot:
         if r is None or r.status_code >= 300:
             self.log("move rejected", bm, r.status_code if r else "-")
             return False
+        timing = f"  ({movetime} ms)" if movetime else ""
         self.log(f"{game_id}: {board.fullmove_number}{'.' if my_color else '...'} {bm}"
-                 f"  ({movetime} ms)")
+                 f"{timing}")
         return True
 
     def save_game(self, game_id: str, board: chess.Board, state: dict) -> None:

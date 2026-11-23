@@ -187,6 +187,7 @@ class Engine:
 
     def go(self, **limits) -> None:
         self.bestmove = None
+        self.info = Info()  # never let the panel show the previous move's score
         self._bestmove_event.clear()
         parts = ["go"]
         for k, v in limits.items():

@@ -48,6 +48,7 @@ test: $(BUILD)/chesstacle $(BUILD)/perft $(BUILD)/see_test
 	python3 tests/time_control_test.py
 	python3 tests/lichess_mock_test.py
 	python3 tests/smp_stale_test.py
+	python3 tests/tc_budget_test.py
 	python3 tests/keymap_test.py
 	python3 tools/ui_arrow_test.py
 

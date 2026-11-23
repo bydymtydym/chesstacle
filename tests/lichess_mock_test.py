@@ -47,7 +47,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from lichess_bot import LichessBot  # noqa: E402
 
 GAME_ID = "mock1234"
-STATE = {"moves": [], "ply": 0, "done": None}
+STATE = {"moves": [], "ply": 0, "done": None, "wtime": 60000, "btime": 60000}
 MOVE_EVENTS: list[chess.Move] = []
 COND = threading.Condition()
 
@@ -59,10 +59,10 @@ def state_payload() -> dict:
     return {
         "type": "gameState",
         "moves": " ".join(STATE["moves"]),
-        "wtime": 60000,
-        "btime": 60000,
-        "winc": 0,
-        "binc": 0,
+        "wtime": STATE["wtime"],
+        "btime": STATE["btime"],
+        "winc": 2,
+        "binc": 2,
         "status": status,
     }
 

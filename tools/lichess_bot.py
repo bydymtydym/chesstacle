@@ -252,7 +252,7 @@ class LichessBot:
                 self.log("bad move from server:", uci)
                 return False
         if status != "started":
-            result = self.save_game(game_id, board, state)
+            self.save_game(game_id, board, state)
             self.log(f"game {game_id} finished: {status} moves={board.ply()} "
                      f"black={state.get('btime')} white={state.get('wtime')}")
             return False
@@ -280,12 +280,23 @@ class LichessBot:
             btime = max(50, btime - margin)
 
         eng_clock = wtime if my_color == chess.WHITE else btime
-        eng = engine
-        eng.position([m.uci() for m in board.move_stack])
-        eng.go(wtime=wtime, btime=btime, winc=winc, binc=binc)
-        budget = min(self.movetime_max_ms, max(self.movetime_min_ms, eng_clock // 2))
-        bm = eng.wait_bestmove(timeout=budget / 1000 + 15)
-        return self._submit_move(eng, board, game_id, bm, my_color)
+        engine.position([m.uci() for m in board.move_stack])
+        engine.go(wtime=wtime, btime=btime, winc=winc, binc=binc)
+
+        # Wait as long as the clock allows minus a safety margin.  An earlier
+        # version gave up after a fixed budget and then submitted nothing at
+        # all, which stalled the game and silently burned our clock.
+        wait_s = max(0.2, eng_clock / 1000.0 - 0.3)
+        bm = engine.wait_bestmove(timeout=wait_s)
+        if bm is None:
+            # Out of patience, not out of time: ask for the best move so far.
+            self.log(f"{game_id}: engine slow, sending stop")
+            bm = engine.stop_search()
+        if bm is None:
+            # Last resort: any legal move beats losing on time.
+            bm = next(iter(board.legal_moves)).uci()
+            self.log(f"{game_id}: FALLBACK move {bm}")
+        return self._submit_move(engine, board, game_id, bm, my_color)
 
     def _request_move(self, eng: "Engine", board: chess.Board, game_id: str,
                       movetime: int, my_color) -> bool:
@@ -319,13 +330,30 @@ class LichessBot:
         return True
 
     def save_game(self, game_id: str, board: chess.Board, state: dict) -> None:
+        """Fetch the authoritative PGN from Lichess; fall back to the local board."""
+        path = os.path.join(GAME_LOG, f"{game_id}.pgn")
+        try:
+            r = requests.get(f"{self.api}/game/export/{game_id}",
+                             headers={"Authorization": f"Bearer {self.token}",
+                                      "Accept": "application/x-chess-pgn",
+                                      "User-Agent": "chesstacle-bot/1.0"},
+                             timeout=20)
+            if r.status_code == 200 and r.text.strip().startswith("[Event"):
+                with open(path, "w") as fh:
+                    fh.write(r.text if r.text.endswith("\n") else r.text + "\n")
+                self.log("saved", path)
+                return
+            self.log("PGN export returned", r.status_code)
+        except requests.RequestException as exc:
+            self.log("PGN export failed:", exc)
         try:
             pgn = chess.pgn.Game.from_board(board)
             pgn.headers["Event"] = "Lichess bot game"
             pgn.headers["Site"] = f"https://lichess.org/{game_id}"
             pgn.headers["Result"] = board.result(claim_draw=True)
-            with open(os.path.join(GAME_LOG, f"{game_id}.pgn"), "w") as fh:
+            with open(path, "w") as fh:
                 fh.write(str(pgn) + "\n")
+            self.log("saved local PGN", path)
         except Exception as exc:  # pragma: no cover
             self.log("could not save pgn:", exc)
 

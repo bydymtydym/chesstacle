@@ -266,7 +266,7 @@ int Search::qsearch(int alpha, int beta, int ply) {
         stopFlag.store(true, std::memory_order_relaxed);
         return 0;
     }
-    if ((++nodes & 1023) == 0) check_limits();
+    if ((++nodes & 255) == 0) check_limits();
     if (ply > selDepth) selDepth = ply;
     if (ply >= MAX_PLY - 1) return evaluate(*pos);
     if (pos->is_draw(ply)) return 0;
@@ -351,7 +351,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
         stopFlag.store(true, std::memory_order_relaxed);
         return 0;
     }
-    if ((++nodes & 1023) == 0) check_limits();
+    if ((++nodes & 255) == 0) check_limits();
     if (ply > selDepth) selDepth = ply;
     if (ply >= MAX_PLY - 1) return evaluate(*pos);
     if (ply > 0 && pos->is_draw(ply)) return 0;
@@ -536,6 +536,9 @@ int Search::search_root(Move* rootMoves, int nRoot, int depth, int alpha, int be
                 score = -negamax(depth - 1, -beta, -alpha, 1, true);
         }
         pos->unmake_move(m);
+        // The root is not counted as a node, so the recursive check may not
+        // have fired for a while: check the clock here as well.
+        check_limits();
         if (stopFlag.load(std::memory_order_relaxed)) {
             // Do not throw away a move that was already searched to completion
             // at this depth: the caller may be forced to answer right now.
@@ -601,27 +604,33 @@ SearchResult Search::think(Position& position, const SearchLimits& searchLimits,
         const int64_t tl = (pos->stm == WHITE) ? limits.wtime : limits.btime;
         const int64_t inc = (pos->stm == WHITE) ? limits.winc : limits.binc;
         if (tl > 0) {
-            // How many moves do we still expect to play in this game?  At move
-            // 1 that is roughly 40; by move 60 the game is winding down.  Using
-            // a fixed 30 here drains the clock in short games.
+            // Horizon: how many of *our* moves remain before a typical game
+            // ends.  A fixed 40 over-invests in the opening; measuring from the
+            // game clock instead keeps the pace sane in blitz (3+2 was spending
+            // ~10 s a move, which is a third of the clock).
             const int moveNo = std::max(1, pos->fullmove);
             int mtg;
             if (limits.movestogo > 0) {
                 mtg = std::min(limits.movestogo, 40);
+            } else if (tl < 30000) {
+                mtg = 45;                       // bullet: ~0.7 s per move
+            } else if (tl <= 300000) {
+                mtg = 60;                       // blitz: ~2-4 s per move
             } else {
-                mtg = 40 - moveNo / 2;
-                mtg = std::min(40, std::max(15, mtg));
+                mtg = 36 - std::min(20, moveNo / 3);
             }
+            mtg = std::min(80, std::max(12, mtg));
+
             int64_t alloc = tl / mtg + inc * 3 / 5;
-            // Even with very little time left, spending a few milliseconds is
-            // better than answering instantly at depth 1.
+            // Even with very little time left, a few milliseconds beat depth 1.
             alloc = std::max<int64_t>(alloc, std::min<int64_t>(tl / 8, 50));
-            // Never gamble more than a fifth of what is left, and keep a
-            // reserve for the next moves.
-            alloc = std::min(alloc, tl / 5);
+            // Never gamble more than an eighth of what is left.
+            alloc = std::min(alloc, tl / 8);
             alloc = std::max<int64_t>(alloc, 5);
-            softTimeMs = std::max<int64_t>(5, alloc * 4 / 5);
-            hardTimeMs = std::max<int64_t>(10, std::min<int64_t>(alloc * 2, tl * 3 / 5));
+            softTimeMs = std::max<int64_t>(5, alloc * 3 / 4);
+            // Hard limit must still leave a reserve: 1.4x the soft allocation,
+            // never more than a third of the clock.
+            hardTimeMs = std::max<int64_t>(8, std::min<int64_t>(alloc * 13 / 10, tl / 6));
         }
     }
 

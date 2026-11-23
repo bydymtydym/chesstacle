@@ -8,7 +8,6 @@ import queue
 import select
 import threading
 import shutil
-import signal
 import sys
 import termios
 import time

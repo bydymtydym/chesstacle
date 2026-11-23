@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 games/*.pgn
 bin/
+.lichess_token

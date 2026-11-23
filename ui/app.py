@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import queue
 import select
+import threading
 import shutil
 import signal
 import sys
@@ -42,6 +44,7 @@ except ModuleNotFoundError:
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import keymap  # noqa: E402
 import render  # noqa: E402
 from engine import Engine  # noqa: E402
 
@@ -59,10 +62,10 @@ Y = (230, 200, 90)
 R = (220, 110, 110)
 B = (120, 170, 230)
 
-KEY_UP = "\x1b[A"
-KEY_DOWN = "\x1b[B"
-KEY_RIGHT = "\x1b[C"
-KEY_LEFT = "\x1b[D"
+KEY_UP = keymap.KEY_UP
+KEY_DOWN = keymap.KEY_DOWN
+KEY_RIGHT = keymap.KEY_RIGHT
+KEY_LEFT = keymap.KEY_LEFT
 
 
 def c(rgb, text):
@@ -98,6 +101,9 @@ class App:
         self.depth = args.depth
         self.movetime = args.movetime
         self.show_help = False
+        self.keylog = os.environ.get("CHESS_KEYLOG", "")
+        self.keys = keymap.KeyParser()
+        self._keyqueue: "queue.Queue[str]" = queue.Queue()
         self.board_px = args.board_px
         self.auto_play_at = 0.0
         self.game_result = ""
@@ -238,16 +244,49 @@ class App:
         self.auto_play_at = time.time() + self.delay
 
     # ---------------------------------------------------------------- input
+    def _input_loop(self) -> None:
+        """Read stdin in its own thread and queue complete keys.
+
+        Keeping this off the drawing thread matters: if the main loop is busy
+        rendering, an escape sequence that arrives in pieces would see its
+        grace period expire before the follow-up bytes are read.
+        """
+        while self.running:
+            try:
+                r, _, _ = select.select([sys.stdin], [], [], 0.02)
+            except (OSError, ValueError):
+                return
+            now = time.monotonic()
+            if r:
+                try:
+                    data = os.read(sys.stdin.fileno(), 64)
+                except OSError:
+                    return
+                if not data:
+                    return
+                if self.keylog:
+                    with open(self.keylog, "a") as fh:
+                        fh.write(repr(data) + "\n")
+                self.keys.feed(data, now)
+            while True:
+                key = self.keys.next_key(time.monotonic())
+                if key is None:
+                    break
+                if self.keylog:
+                    with open(self.keylog, "a") as fh:
+                        fh.write(f"KEY {key!r}\n")
+                self._keyqueue.put(key)
+
     def read_key(self, timeout: float = 0.05):
-        r, _, _ = select.select([sys.stdin], [], [], timeout)
-        if not r:
-            return None
+        """Return the next queued key, or None."""
         try:
-            return os.read(sys.stdin.fileno(), 16).decode("utf-8", "ignore")
-        except OSError:
+            return self._keyqueue.get(timeout=timeout)
+        except queue.Empty:
             return None
 
     def handle_key(self, key: str):
+        if not key:
+            return
         if key in (KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT):
             df = {KEY_UP: 0, KEY_DOWN: 0, KEY_LEFT: -1, KEY_RIGHT: 1}[key]
             dr = {KEY_UP: 1, KEY_DOWN: -1, KEY_LEFT: 0, KEY_RIGHT: 0}[key]
@@ -440,7 +479,8 @@ class App:
                     size = 320
                 size = (size // 8) * 8
                 img = render.render_board_image(
-                    self.board, size, self.last_move, self.flipped, self.selected
+                    self.board, size, self.last_move, self.flipped, self.selected,
+                    cursor=None if self.demo in ("eve", "sf") else self.cursor,
                 )
                 data = render.image_to_sixel(img)
                 panel = self.panel_lines(h)
@@ -481,17 +521,19 @@ class App:
     # ---------------------------------------------------------------- loop
     def run(self):
         old = termios.tcgetattr(sys.stdin.fileno())
+        reader = None
         try:
             tty.setcbreak(sys.stdin.fileno())
+            reader = threading.Thread(target=self._input_loop, daemon=True)
+            reader.start()
             sys.stdout.write(CLEAR + HIDE_CURSOR)
             sys.stdout.flush()
             while self.running:
                 key = self.read_key(0.03)
                 if key:
-                    for ch in self._split_keys(key):
-                        self.handle_key(ch)
-                        if not self.running:
-                            break
+                    self.handle_key(key)
+                    if not self.running:
+                        break
                 if not self.thinking and not self.game_result and self.engine_turn():
                     if time.time() >= self.auto_play_at:
                         self.start_engine_search()
@@ -502,6 +544,9 @@ class App:
                     self.last_info_draw = now
                     self.dirty = False
         finally:
+            self.running = False
+            if reader is not None:
+                reader.join(timeout=0.5)
             termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old)
             sys.stdout.write(SHOW_CURSOR + RESET + "\x1b[2J\x1b[H")
             sys.stdout.flush()
@@ -509,19 +554,6 @@ class App:
                 self.engine.stop()
             if self.opponent:
                 self.opponent.stop()
-
-    @staticmethod
-    def _split_keys(key: str) -> list[str]:
-        out = []
-        i = 0
-        while i < len(key):
-            if key[i] == "\x1b" and i + 2 < len(key) and key[i + 1] == "[":
-                out.append(key[i: i + 3])
-                i += 3
-            else:
-                out.append(key[i])
-                i += 1
-        return out
 
 
 def main() -> int:

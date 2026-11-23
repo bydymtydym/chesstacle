@@ -44,6 +44,7 @@ SEL_BG = (130, 170, 90)
 LAST_BG = (205, 190, 120)
 CHECK_BG = (200, 80, 80)
 COORD = (120, 120, 120)
+CURSOR_RGB = (60, 150, 220)
 
 UNICODE_GLYPHS = {
     (chess.WHITE, chess.KING): "\u2654",
@@ -191,7 +192,8 @@ def _terminal_cell_pixels() -> tuple[int, int]:
 
 
 def render_board_image(board: chess.Board, size: int, last_move: chess.Move | None = None,
-                       flipped: bool = False, selected: int | None = None) -> "object":
+                       flipped: bool = False, selected: int | None = None,
+                       cursor: int | None = None) -> "object":
     from PIL import Image, ImageDraw, ImageFont
 
     img = Image.new("RGB", (size, size), DARK)
@@ -216,6 +218,12 @@ def render_board_image(board: chess.Board, size: int, last_move: chess.Move | No
             x = files.index(f) * cell
             y = ranks.index(r) * cell
             draw.rectangle([x, y, x + cell - 1, y + cell - 1], fill=col)
+            if sq == cursor:
+                # The keyboard cursor must be visible in the bitmap board too,
+                # otherwise arrow keys look dead: nothing on screen changes.
+                w = max(2, cell // 14)
+                draw.rectangle([x, y, x + cell - 1, y + cell - 1],
+                               outline=CURSOR_RGB, width=w)
 
     for r in ranks:
         for f in files:

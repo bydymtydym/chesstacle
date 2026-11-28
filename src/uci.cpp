@@ -72,6 +72,7 @@ private:
     int threads = 1;
     bool useNull = true, useLMR = true, useAspiration = true, usePruning2 = false;
     bool useIID = true, useCounter = true, useSeePrune = false;
+    bool useCheckExt = true;
     std::string bookFile = "book/gm2001.bin";
     int hashMb = 256;
 };
@@ -147,6 +148,7 @@ void UCI::handle_go(std::istringstream& is) {
     lim.useIID = useIID;
     lim.useCounter = useCounter;
     lim.useSeePrune = useSeePrune;
+    lim.useCheckExt = useCheckExt;
     std::string tok;
     while (is >> tok) {
         if (tok == "wtime") is >> lim.wtime;
@@ -241,6 +243,9 @@ void UCI::loop() {
             out_line("option name Book type check default true");
             out_line("option name BookFile type string default book/gm2001.bin");
             out_line("option name Variant type combo default pvs var pvs var mtdf var classic var fast");
+            out_line("option name UseNull type check default true");
+            out_line("option name LMR type check default true");
+            out_line("option name CheckExt type check default true");
             out_line("option name Pruning type check default false");
             out_line("option name IID type check default true");
             out_line("option name CounterMove type check default true");
@@ -328,6 +333,12 @@ void UCI::loop() {
                 useCounter = (value == "true");
             } else if (name == "SeePrune") {
                 useSeePrune = (value == "true");
+            } else if (name == "CheckExt") {
+                useCheckExt = (value == "true");
+            } else if (name == "UseNull") {
+                useNull = (value == "true");
+            } else if (name == "LMR") {
+                useLMR = (value == "true");
             } else if (name == "Eval") {
                 set_eval_material_only(value == "material");
             } else if (name == "Clear Hash") {

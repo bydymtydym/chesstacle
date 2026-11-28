@@ -1,6 +1,14 @@
-// Piece-square tables. These are *fitted by tools/pst_fit.cpp* on a
-// supervised dataset of positions scored by Stockfish, starting from a
-// symmetric, rank-8-first shape; see docs/experiments.md.
+// Piece-square tables for the middlegame (Mg) and endgame (Eg).
+//
+// PROVENANCE: these are verbatim the tables from the "Simplified Evaluation
+// Function" on the Chess Programming Wiki (Tomasz Michniewski), which is the
+// de-facto textbook baseline and is reproduced in thousands of hobby engines.
+// They are NOT the output of tools/pst_fit.cpp: an attempt to fit them on
+// Stockfish scores was measured at -512 Elo and reverted (docs/experiments.md).
+// The fitting tool stays in the tree; the shipped tables are the classic ones.
+//
+// Layout: [pieceType][square], square 0 = a1, table written with rank 8 first.
+// White indexes with (sq ^ 56), Black with (sq).
 #pragma once
 
 // Indexed [pieceType][square], square 0 = a1, table written with rank 8 first.

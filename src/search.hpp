@@ -30,6 +30,7 @@ struct SearchLimits {
     bool useIID = true;
     bool useCounter = true;
     bool useSeePrune = false;
+    bool useCheckExt = true;
 };
 
 struct SearchResult {
@@ -155,6 +156,7 @@ private:
     bool defCounter = true;
     bool useSeePrune = false;
     bool defSeePrune = false;
+    bool useCheckExt = true;
     Move prevMove = MOVE_NONE;
     std::vector<std::thread> helperThreads;
     std::vector<std::unique_ptr<Search>> helperSearches;

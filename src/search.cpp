@@ -451,7 +451,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
 
         const bool givesCheck = pos->in_check();
         int newDepth = depth - 1;
-        if (givesCheck && newDepth >= 1 && ply < 40) ++newDepth;
+        if (useCheckExt && givesCheck && newDepth >= 1 && ply < 40) ++newDepth;
 
         prevMove = m;
         int score;
@@ -641,6 +641,7 @@ SearchResult Search::think(Position& position, const SearchLimits& searchLimits,
     useIID = limits.useIID;
     useCounter = limits.useCounter;
     useSeePrune = limits.useSeePrune;
+    useCheckExt = limits.useCheckExt;
 
     Move rootMoves[MAX_MOVES];
     const int nRoot = generate_legal(*pos, rootMoves);

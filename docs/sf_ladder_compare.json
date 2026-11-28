@@ -1,0 +1,163 @@
+{
+ "movetime": 200,
+ "games": 20,
+ "levels": [
+  2000,
+  2200,
+  2400,
+  2600,
+  2800
+ ],
+ "engines": {
+  "Chesstacle": {
+   "rows": [
+    {
+     "wins": 16,
+     "draws": 0,
+     "losses": 4,
+     "elo": 240.82399653118495,
+     "games": 20,
+     "movetime": 200,
+     "depth": 0,
+     "opponent": "Stockfish",
+     "engine": "Chesstacle",
+     "score": 0.8,
+     "level": 2000,
+     "n": 20
+    },
+    {
+     "wins": 17,
+     "draws": 1,
+     "losses": 2,
+     "elo": 338.0392160057028,
+     "games": 20,
+     "movetime": 200,
+     "depth": 0,
+     "opponent": "Stockfish",
+     "engine": "Chesstacle",
+     "score": 0.875,
+     "level": 2200,
+     "n": 20
+    },
+    {
+     "wins": 13,
+     "draws": 1,
+     "losses": 6,
+     "elo": 126.96816474086026,
+     "games": 20,
+     "movetime": 200,
+     "depth": 0,
+     "opponent": "Stockfish",
+     "engine": "Chesstacle",
+     "score": 0.675,
+     "level": 2400,
+     "n": 20
+    },
+    {
+     "wins": 14,
+     "draws": 0,
+     "losses": 6,
+     "elo": 147.19071411783776,
+     "games": 20,
+     "movetime": 200,
+     "depth": 0,
+     "opponent": "Stockfish",
+     "engine": "Chesstacle",
+     "score": 0.7,
+     "level": 2600,
+     "n": 20
+    },
+    {
+     "wins": 4,
+     "draws": 0,
+     "losses": 16,
+     "elo": -240.82399653118495,
+     "games": 20,
+     "movetime": 200,
+     "depth": 0,
+     "opponent": "Stockfish",
+     "engine": "Chesstacle",
+     "score": 0.2,
+     "level": 2800,
+     "n": 20
+    }
+   ],
+   "crossing": 2680.0
+  },
+  "Kestrel": {
+   "rows": [
+    {
+     "wins": 20,
+     "draws": 0,
+     "losses": 0,
+     "elo": 800.0,
+     "games": 20,
+     "movetime": 200,
+     "depth": 0,
+     "opponent": "Stockfish",
+     "engine": "Kestrel",
+     "score": 1.0,
+     "level": 2000,
+     "n": 20
+    },
+    {
+     "wins": 20,
+     "draws": 0,
+     "losses": 0,
+     "elo": 800.0,
+     "games": 20,
+     "movetime": 200,
+     "depth": 0,
+     "opponent": "Stockfish",
+     "engine": "Kestrel",
+     "score": 1.0,
+     "level": 2200,
+     "n": 20
+    },
+    {
+     "wins": 17,
+     "draws": 0,
+     "losses": 3,
+     "elo": 301.3310666634446,
+     "games": 20,
+     "movetime": 200,
+     "depth": 0,
+     "opponent": "Stockfish",
+     "engine": "Kestrel",
+     "score": 0.85,
+     "level": 2400,
+     "n": 20
+    },
+    {
+     "wins": 16,
+     "draws": 0,
+     "losses": 4,
+     "elo": 240.82399653118495,
+     "games": 20,
+     "movetime": 200,
+     "depth": 0,
+     "opponent": "Stockfish",
+     "engine": "Kestrel",
+     "score": 0.8,
+     "level": 2600,
+     "n": 20
+    },
+    {
+     "wins": 15,
+     "draws": 1,
+     "losses": 4,
+     "elo": 214.84767375797915,
+     "games": 20,
+     "movetime": 200,
+     "depth": 0,
+     "opponent": "Stockfish",
+     "engine": "Kestrel",
+     "score": 0.775,
+     "level": 2800,
+     "n": 20
+    }
+   ],
+   "crossing": 3000.0
+  }
+ }
+}

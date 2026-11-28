@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 
@@ -12,6 +15,18 @@
 #include "see.hpp"
 
 namespace {
+
+// Late-move reduction table.  Reduction grows with search depth and with how
+// late the move is, but sublinearly in both: r = 0.75 + ln(d)*ln(m)/2.25.
+struct LmrTable {
+    int r[64][64];
+    LmrTable() {
+        for (int d = 0; d < 64; ++d)
+            for (int m = 0; m < 64; ++m)
+                r[d][m] = (d < 2 || m < 2) ? 0
+                                           : int(0.75 + std::log(double(d)) * std::log(double(m)) / 2.25);
+    }
+} g_lmr;
 
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -357,6 +372,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
     if (ply > 0 && pos->is_draw(ply)) return 0;
 
     const int inCheck = pos->in_check();
+    if (ply == 0) extStack[0] = 0;
     if (depth <= 0) return qsearch(alpha, beta, ply);
 
     // Mate distance pruning.
@@ -376,21 +392,21 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
             return sc;
     }
 
-    // Internal iterative deepening: with no hash move at a deep node, a
-    // shallow search usually finds a decent first move to order by.
-    if (useIID && ttMove == MOVE_NONE && depth >= 5 && pvNode) {
-        negamax(depth - 2, alpha, beta, ply, true);
-        TTEntry again;
-        if (tt->probe(pos->key, again)) ttMove = Move(again.move);
-    }
+    // Internal iterative reduction: with no hash move at a deep node, search
+    // one ply shallower.  A full IID re-search costs a second tree; this only
+    // costs a ply and still fills the table with an ordering hint.
+    if (useIID && ttMove == MOVE_NONE && depth >= 4 && pvNode) --depth;
 
     const int staticEval = evaluate(*pos);
     evalStack[ply] = staticEval;
     const bool improving = ply >= 2 && staticEval > evalStack[ply - 2];
 
-    // Reverse futility pruning.
-    if (!pvNode && !inCheck && depth <= 3 && staticEval - 100 * depth >= beta)
-        return staticEval;
+    // Reverse futility pruning: if standing pat already beats beta by a margin
+    // that grows with depth, the position is hopeless for the side to move.
+    if (usePruning2 && !pvNode && !inCheck && depth <= 6 && std::abs(beta) < MATE_IN_MAX) {
+        const int margin = 85 * depth - 30 * improving;
+        if (staticEval - margin >= beta) return staticEval;
+    }
 
     // Razoring: if we are far below alpha at shallow depth, drop into qsearch.
     if (usePruning2 && !pvNode && !inCheck && depth <= 2 && staticEval + 250 * depth < alpha) {
@@ -402,15 +418,18 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
     if (useNull && !pvNode && !inCheck && depth >= 3 && staticEval >= beta && beta > -MATE_IN_MAX &&
         pos->has_non_pawn_material(pos->stm)) {
         pos->make_null();
-        const int R = 2 + depth / 6;
+        const int R = 3 + depth / 5 + std::min(2, (staticEval - beta) / 200);
         const int sc = -negamax(depth - 1 - R, -beta, -beta + 1, ply + 1, false);
         pos->unmake_null();
         if (stopFlag.load(std::memory_order_relaxed)) return 0;
         if (sc >= beta) return sc > MATE_IN_MAX ? beta : sc;
     }
 
-    const bool futile = !pvNode && !inCheck && depth == 1 && staticEval + 150 <= alpha;
-    const int lmpLimit = usePruning2 ? (3 + depth * depth) / (improving ? 1 : 2) : 1 << 28;
+    // Counters for the pruning windows below: legal moves seen, and moves we
+    // actually searched.  Pruning is only allowed once one move has been
+    // searched, so a node can never be pruned down to "no legal moves".
+    const bool canPrune = usePruning2 && !pvNode && !inCheck;
+    const int lmpBase = improving ? 4 : 2;
 
     Move moves[MAX_MOVES];
     const int n = generate_all(*pos, moves);
@@ -423,7 +442,8 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
     const int us = pos->stm;
     int bestScore = -INF;
     Move bestMove = MOVE_NONE;
-    int moveCount = 0;
+    int legalCount = 0;
+    int searched = 0;
     const Move parentMove = prevMove;
     const int parentTo = parentMove != MOVE_NONE ? move_to(parentMove) : 0;
 
@@ -431,40 +451,65 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
         const Move m = scored[i].move;
         const bool isCap = pos->is_capture(m);
         const bool isPromo = pos->is_promotion(m);
-        if (futile && !isCap && !isPromo) continue;
-
-        // Late move pruning: at shallow depths, later quiet moves are unlikely
-        // to beat what we already have.
-        if (!isCap && !isPromo && !inCheck && bestScore > -MATE_IN_MAX &&
-            depth <= 3 && moveCount >= lmpLimit)
-            continue;
-        // History pruning: very bad quiet moves at low depth.
-        if (!isCap && !isPromo && !inCheck && depth <= 2 && scored[i].score < -8000)
-            continue;
 
         pos->make_move(m);
         if (pos->in_check(us)) {
             pos->unmake_move(m);
             continue;
         }
-        ++moveCount;
-
+        ++legalCount;
         const bool givesCheck = pos->in_check();
+
+        // ---- move-count based pruning -------------------------------------
+        // None of these may fire before a first move has been searched, and
+        // never on a checking move: we must keep at least one legal reply.
+        if (canPrune && searched > 0 && !givesCheck && bestScore > -MATE_IN_MAX) {
+            if (!isCap && !isPromo) {
+                // Futility: a quiet move cannot rescue a position this far
+                // below alpha at shallow depth.
+                if (depth <= 5 && staticEval + 90 + 100 * depth <= alpha) {
+                    pos->unmake_move(m);
+                    continue;
+                }
+                // Late move pruning: the tail of a long move list at shallow
+                // depth almost never contains the best move.
+                if (depth <= 6 && searched > lmpBase + depth * depth) {
+                    pos->unmake_move(m);
+                    continue;
+                }
+            } else if (isCap && !isPromo && depth <= 4 && see(*pos, m) < 0) {
+                // Losing capture: SEE already says it drops material.
+                pos->unmake_move(m);
+                continue;
+            }
+        }
+
+        ++searched;
         int newDepth = depth - 1;
-        if (useCheckExt && givesCheck && newDepth >= 1 && ply < 40) ++newDepth;
+        const int ext = extStack[ply];
+        bool extended = false;
+        if (useCheckExt && givesCheck && newDepth >= 1 && ext < 6) {
+            ++newDepth;
+            extended = true;
+        }
+        extStack[ply + 1] = ext + (extended ? 1 : 0);
 
         prevMove = m;
         int score;
-        if (moveCount == 1) {
+        if (searched == 1) {
             score = -negamax(newDepth, -beta, -alpha, ply + 1, pvNode);
         } else {
+            // Late move reduction: a quiet, late move is searched shallower
+            // first; if it surprises us, the full-depth re-search runs below.
             int r = 0;
-            if (useLmr && !pvNode && !isCap && !isPromo && !givesCheck && depth >= 3 && moveCount >= 4) {
-                r = 1;
-                if (moveCount >= 9) ++r;
-                if (depth >= 6 && moveCount >= 16) ++r;
-                if (scored[i].score <= 0) ++r;
-                r = std::min(r, std::max(0, newDepth - 1));
+            if (useLmr && depth >= 3 && searched >= 3 && !inCheck &&
+                (!isCap || see(*pos, m) < 0) && !isPromo) {
+                r = g_lmr.r[std::min(depth, 63)][std::min(searched, 63)];
+                if (!pvNode) ++r;
+                if (givesCheck) --r;
+                if (m == killers[ply][0] || m == killers[ply][1]) --r;
+                r -= history[us][move_from(m)][move_to(m)] / 8000;
+                r = std::max(0, std::min(r, newDepth - 1));
             }
             score = -negamax(newDepth - r, -alpha - 1, -alpha, ply + 1, false);
             if (score > alpha && r > 0)
@@ -501,7 +546,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pvNode) {
     }
 
     if (stopFlag.load(std::memory_order_relaxed)) return 0;
-    if (moveCount == 0) return inCheck ? -MATE + ply : 0;
+    if (legalCount == 0) return inCheck ? -MATE + ply : 0;
 
     const int flag = bestScore <= alphaOrig ? TT_ALPHA : (bestScore >= beta ? TT_BETA : TT_EXACT);
     tt->store(pos->key, bestMove, to_tt(bestScore, ply), depth, flag);
@@ -589,6 +634,7 @@ SearchResult Search::think(Position& position, const SearchLimits& searchLimits,
     rootBest = MOVE_NONE;
     std::memset(killers, 0, sizeof(killers));
     std::memset(evalStack, 0, sizeof(evalStack));
+    std::memset(extStack, 0, sizeof(extStack));
     std::memset(counterMove, 0, sizeof(counterMove));
     prevMove = MOVE_NONE;
     std::memset(pv, 0, sizeof(pv));

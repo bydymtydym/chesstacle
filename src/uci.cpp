@@ -70,8 +70,8 @@ private:
     bool bookEnabled = true;
     int mode = MODE_PVS;
     int threads = 1;
-    bool useNull = true, useLMR = true, useAspiration = true, usePruning2 = false;
-    bool useIID = true, useCounter = true, useSeePrune = false;
+    bool useNull = true, useLMR = true, useAspiration = true, usePruning2 = true;
+    bool useIID = true, useCounter = true, useSeePrune = true;
     bool useCheckExt = true;
     std::string bookFile = "book/gm2001.bin";
     int hashMb = 256;
@@ -246,10 +246,10 @@ void UCI::loop() {
             out_line("option name UseNull type check default true");
             out_line("option name LMR type check default true");
             out_line("option name CheckExt type check default true");
-            out_line("option name Pruning type check default false");
+            out_line("option name Pruning type check default true");
             out_line("option name IID type check default true");
             out_line("option name CounterMove type check default true");
-            out_line("option name SeePrune type check default false");
+            out_line("option name SeePrune type check default true");
             out_line("option name Eval type combo default full var full var material");
             out_line("option name Weights type string default " + eval_params_string());
             out_line("uciok");

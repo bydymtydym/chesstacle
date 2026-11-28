@@ -78,7 +78,7 @@ public:
     void watch_stop(const Search& main) { externalStop = &main.stopFlag; }
     void new_game();
     void set_defaults(int mode, bool nullMove, bool lmr, bool aspiration,
-                      bool pruning2 = false, bool iid = true, bool counter = true) {
+                      bool pruning2 = true, bool iid = true, bool counter = true) {
         defIID = iid;
         defCounter = counter;
         defMode = mode;
@@ -134,6 +134,9 @@ private:
     bool printInfo = true;
 
     int evalStack[MAX_PLY];
+    // Number of depth extensions already applied along the current line: a
+    // check extension must not be able to keep the depth from ever falling.
+    int extStack[MAX_PLY];
     Move counterMove[2][64][64];
     Move killers[MAX_PLY][2];
     int history[2][64][64];
@@ -149,7 +152,7 @@ private:
     bool useLmr = true;
     bool useAsp = true;
     bool usePruning2 = true;
-    bool defPruning2 = false;
+    bool defPruning2 = true;
     bool useIID = true;
     bool defIID = true;
     bool useCounter = true;

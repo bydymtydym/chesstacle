@@ -137,3 +137,31 @@ a strength measurement.
 The outpost term was added in the middlegame/endgame split (+25/+10 cp) and is
 implemented with bitboard pawn-attack masks, so each knight costs two bitboard
 operations rather than a ray scan.
+
+## Optimisation round, 28 Nov (all rejected)
+
+Baseline `d9c5db6` (pruning fixed: 391 805 nodes on the 5-position probe,
+3.2 MN/s, depth 27 in 3 s). Six candidate changes were built in separate
+worktrees and matched against that baseline at 200 ms/move with the shared
+20-opening set. Every one of them measured at or below the baseline, so none
+was kept — the tree stayed at `d9c5db6`.
+
+| Variant | Change | Games | Score | Elo | Verdict |
+|---|---|---|---|---|---|
+| A | gravity history + history-scaled LMR | 100×2 | 0.483 | −12 | noise |
+| B | connected pawns, passer rook-support and king proximity | 100 | 0.469 | −23 | noise/worse |
+| C | ProbCut (4 plies shallower, β+220) | 120 | 0.442 | −41 | rejected |
+| D | check-extension cap 6 → 2 | 100 | 0.490 | −7 | noise |
+| E | extra LMR ply beyond move 6 | 100 | 0.420 | −56 | rejected |
+| — | all of A+B+tuning combined | 80 | 0.263 | −179 | rejected |
+
+The combined run is the useful warning: individually neutral changes do not
+compose. A history *malus* for quiet moves that fail to raise alpha was the
+single most damaging piece (−179 Elo when bundled), and dropping only that
+piece brought the bundle back to −12.
+
+Statistical floor: with 100 games the 95% interval is roughly ±55 Elo, so a
+"+30" claim needs 400+ games. Nothing in this round cleared that bar, and the
+honest conclusion is that `d9c5db6` is at a local optimum for these knobs —
+further gains need a different axis (evaluation tuning on real games, or
+better move ordering built from the search tree itself).

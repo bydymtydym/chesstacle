@@ -140,11 +140,11 @@ operations rather than a ray scan.
 
 ## Optimisation round, 28 Nov (all rejected)
 
-Baseline `d9c5db6` (pruning fixed: 391 805 nodes on the 5-position probe,
+Baseline `66f1551` (pruning fixed: 391 805 nodes on the 5-position probe,
 3.2 MN/s, depth 27 in 3 s). Six candidate changes were built in separate
 worktrees and matched against that baseline at 200 ms/move with the shared
 20-opening set. Every one of them measured at or below the baseline, so none
-was kept — the tree stayed at `d9c5db6`.
+was kept — the tree stayed at `66f1551`.
 
 | Variant | Change | Games | Score | Elo | Verdict |
 |---|---|---|---|---|---|
@@ -162,6 +162,6 @@ piece brought the bundle back to −12.
 
 Statistical floor: with 100 games the 95% interval is roughly ±55 Elo, so a
 "+30" claim needs 400+ games. Nothing in this round cleared that bar, and the
-honest conclusion is that `d9c5db6` is at a local optimum for these knobs —
+honest conclusion is that `66f1551` is at a local optimum for these knobs —
 further gains need a different axis (evaluation tuning on real games, or
 better move ordering built from the search tree itself).

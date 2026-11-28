@@ -1,0 +1,9 @@
+[Event "Lichess bot game"]
+[Site "https://lichess.org/mock1234"]
+[Date "????.??.??"]
+[Round "?"]
+[White "?"]
+[Black "?"]
+[Result "1-0"]
+
+1. e4 Nh6 2. d4 Rg8 3. Nf3 Rh8 4. Nc3 Rg8 5. Bc4 Rh8 6. O-O Rg8 7. Bxh6 Rh8 8. Be3 Rg8 9. Bxf7+ Kxf7 10. Ne5+ Ke8 11. Qf3 Rh8 12. Qf7# 1-0
